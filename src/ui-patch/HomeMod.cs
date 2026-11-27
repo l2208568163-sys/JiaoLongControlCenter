@@ -256,6 +256,8 @@ public static class HomeMod
         return row;
     }
 
+    private static int _alignLogged;
+
     /// <summary>三列对齐的唯一实现：行与簇的 ActualWidth 首次布局后才有值，
     /// 所以挂在 UI tick 上；稳定后差值 &lt; 0.5 不再写 Width（避免无谓重排）。
     /// 只用到 FrameworkElement.Width（宿主实证存在），不碰 TextAlignment（投影里没有）。</summary>
@@ -270,7 +272,26 @@ public static class HomeMod
                 double target = rw - cw;
                 if (target < 0) target = 0;
                 double cur = label.Width;
-                if (double.IsNaN(cur) || Math.Abs(cur - target) > 0.5) label.Width = target;
+                if (double.IsNaN(cur) || Math.Abs(cur - target) > 0.5)
+                {
+                    if (_alignLogged < 8)
+                    {
+                        _alignLogged++;
+                        string p = "?", pp = "?";
+                        double pw = -1, ppw = -1;
+                        try
+                        {
+                            if (row.Parent is FrameworkElement pe)
+                            {
+                                p = pe.GetType().Name; pw = pe.ActualWidth;
+                                if (pe.Parent is FrameworkElement ppe) { pp = ppe.GetType().Name; ppw = ppe.ActualWidth; }
+                            }
+                        }
+                        catch { }
+                        LogoMod.Log($"align[{label.Text}]: row={rw:F0} cluster={cw:F0} label={target:F0} parent={p}/{pw:F0} grand={pp}/{ppw:F0}");
+                    }
+                    label.Width = target;
+                }
             }
             catch { }
         });
