@@ -35,7 +35,7 @@ try {
 
     # 6. 桌面快捷方式（PackageFamilyName 动态获取）
     $shell = New-Object -ComObject WScript.Shell
-    $lnk = $shell.CreateShortcut("$env:PUBLIC\Desktop\机械革命控制中心.lnk")
+    $lnk = $shell.CreateShortcut("$env:PUBLIC\Desktop\蛟龙控制台.lnk")
     $lnk.TargetPath = "explorer.exe"
     $lnk.Arguments  = "shell:AppsFolder\$($app.PackageFamilyName)!App"
     $lnk.IconLocation = (Join-Path $UI "gamingcenter_STD.ico")

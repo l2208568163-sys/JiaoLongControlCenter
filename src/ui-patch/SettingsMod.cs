@@ -53,10 +53,13 @@ public static class SettingsMod
             return;
         page.Tag = DoneTag;
 
-        LogoMod.Log("settings: init (qr removal + entry rewrite v5)");
+        LogoMod.Log("settings: init (qr removal + entry rewrite v6)");
         _hidden = 0;
         _rewritten = 0;
         _aboutDone = false;
+        _startupBuilt = false;
+        _startupSection = null;
+        _startupStatus = null;
         Handled.Clear();
         Poll(page, 0, 0);
     }
@@ -95,6 +98,31 @@ public static class SettingsMod
         {
             try { _aboutDone = TryRewriteEntries(page); }
             catch (Exception ex) { try { LogoMod.Log("settings: entry rewrite error: " + ex.Message); } catch { } }
+        }
+
+        if (!_startupBuilt)
+        {
+            try { _startupBuilt = TryBuildStartupSection(page); }
+            catch (Exception ex) { try { LogoMod.Log("settings: startup section error: " + ex.Message); } catch { } }
+            if (_startupBuilt)
+                idleRounds = 0;
+        }
+
+        // 官方把「在线更新」整块绑在 OTASupport 上（false → Collapsed）。我们复用它做
+        // 「启动」区块，绑定可能在 Loaded 阶段再次写回 Collapsed，所以前几轮反复置可见。
+        if (_startupSection is not null && round <= 8)
+        {
+            try { _startupSection.Visibility = Visibility.Visible; } catch { }
+            // ViewModel 绑定可能在 Loaded 阶段把标题/说明回写成空串，前几轮持续纠偏。
+            if (_startupTitle is not null) SafeSetText(_startupTitle, "启动");
+        }
+        if (_startupBuilt && round == 3)
+        {
+            try
+            {
+                LogoMod.Log($"settings: startup section size {_startupSection.ActualWidth:F0}x{_startupSection.ActualHeight:F0}");
+            }
+            catch { }
         }
 
         if (!_treeDumped && round == 1)
@@ -501,6 +529,293 @@ public static class SettingsMod
         {
             LogoMod.Log("settings: ShellExecute failed: " + ex.Message);
         }
+    }
+
+    // 3. 开机自启动（复用官方隐藏的「在线更新」区块）
+
+    private static bool _startupBuilt;
+    private static FrameworkElement _startupSection;
+    private static TextBlock _startupStatus;
+    private static TextBlock _startupTitle;
+
+    private static readonly Windows.UI.Color StartupOnColor = Windows.UI.Color.FromArgb(255, 76, 194, 138);
+    private static readonly Windows.UI.Color StartupOffColor = Windows.UI.Color.FromArgb(255, 150, 150, 150);
+
+    /// <summary>
+    /// 复用官方「在线更新」区块（本机 OTASupport=0，整块被绑定为 Collapsed）改造成「启动」：
+    /// 标题 在线更新→启动、检测更新→开机自启动、当前暂无更新→说明文案，
+    /// 原右侧下载图标/角标隐藏，右侧补状态文案，整行 Tapped 切换 HKCU Run。
+    /// 不新增 Grid 行、不改 RowDefinitions —— 宿主投影下 RowDefinitions.Add 会布局死循环。
+    /// </summary>
+    private static bool TryBuildStartupSection(FrameworkElement page)
+    {
+        var labels = new List<TextBlock>();
+        CollectLabels(page, labels);
+
+        TextBlock title = null, action = null, detail = null;
+        for (var i = 0; i < labels.Count; i++)
+        {
+            var text = SafeText(labels[i]);
+            if (text == "在线更新")
+                title = labels[i];
+            else if (text == "检测更新")
+                action = labels[i];
+            else if (text == "当前暂无更新")
+                detail = labels[i];
+        }
+        if (title is null || action is null)
+            return false;
+
+        var section = ParentOf(title) as FrameworkElement;
+        if (section is null)
+            return false;
+
+        try { section.Visibility = Visibility.Visible; } catch { }
+
+        SafeSetText(title, "启动");
+        SafeSetText(action, "开机自启动");
+
+        // 原「检测更新 / 当前暂无更新」两行是横向 StackPanel，且首行会被 ViewModel
+        // 绑定置空。整块隐藏（连同其外层容器），换成我们自己的纵向两行。
+        var card = FindCardGrid(action);
+        if (card is null)
+        {
+            LogoMod.Log("settings: startup card grid not found");
+            return false;
+        }
+
+        DependencyObject hostRoot = action;
+        for (var level = 0; level < 8; level++)
+        {
+            var parent = ParentOf(hostRoot);
+            if (parent is null || ReferenceEquals(parent, card))
+                break;
+            hostRoot = parent;
+        }
+        if (!ReferenceEquals(hostRoot, card) && hostRoot is FrameworkElement hostFe)
+        {
+            try { hostFe.Visibility = Visibility.Collapsed; } catch { }
+        }
+
+        var row = 0;
+        try { if (hostRoot is FrameworkElement rowFe) row = Grid.GetRow(rowFe); } catch { }
+
+        var textBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255));
+        var dimBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0xA6, 0xA6, 0xA8));
+        var textStack = new StackPanel
+        {
+            Margin = new Thickness(16, 8, 0, 8),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        // 标题白、说明灰：和厂商「电源设置」里两行条目的层次一致，
+        // 原来两行都是纯白，读起来像一句话换行。
+        var titleText = new TextBlock { Text = "开机自启动", FontSize = 14 };
+        var detailText = new TextBlock { Text = "登录 Windows 后自动启动控制台", FontSize = 12 };
+        try { titleText.Foreground = textBrush; detailText.Foreground = dimBrush; } catch { }
+        textStack.Children.Add(titleText);
+        textStack.Children.Add(detailText);
+        card.Children.Add(textStack);
+        try { Grid.SetRow(textStack, row); } catch { }
+
+        for (var i = 0; i < card.Children.Count; i++)
+        {
+            if (card.Children[i] is BitmapIcon || card.Children[i] is InfoBadge)
+            {
+                if (card.Children[i] is UIElement icon)
+                {
+                    try { icon.Visibility = Visibility.Collapsed; } catch { }
+                }
+            }
+        }
+
+        var enabled = StartupEnabled();
+        // 状态不再是「已开启」绿色文字：同一页下面「语言」行用的是胶囊开关，
+        // 两行一个文字一个开关，用户根本看不出上面那行也能点。改成同一枚开关，
+        // 颜色取厂商开关自身的紫 #5E5AE4（主页复用同一枚，见 HomeMod.NewSwitch）。
+        Action<bool> applySwitch = _ => { };
+        var pill = HomeMod.NewSwitch(enabled, out applySwitch);
+        TextBlock statusText = null;
+        FrameworkElement statusCtl;
+        if (pill is not null)
+        {
+            try { pill.HorizontalAlignment = HorizontalAlignment.Right; } catch { }
+            try { pill.VerticalAlignment = VerticalAlignment.Center; } catch { }
+            try { pill.Margin = new Thickness(0, 0, 22, 0); } catch { }
+            statusCtl = pill;
+        }
+        else
+        {
+            statusText = new TextBlock
+            {
+                Text = enabled ? "已开启" : "已关闭",
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 24, 0),
+            };
+            try { statusText.Foreground = new SolidColorBrush(enabled ? StartupOnColor : StartupOffColor); } catch { }
+            statusCtl = statusText;
+        }
+        card.Children.Add(statusCtl);
+
+        void ToggleStartup()
+        {
+            try
+            {
+                var next = !StartupEnabled();
+                if (SetStartup(next))
+                {
+                    applySwitch(next);
+                    if (statusText is not null)
+                    {
+                        SafeSetText(statusText, next ? "已开启" : "已关闭");
+                        try { statusText.Foreground = new SolidColorBrush(next ? StartupOnColor : StartupOffColor); } catch { }
+                    }
+                    ScheduleStartupRefresh(page, applySwitch, statusText, 0);
+                    LogoMod.Log("settings: startup -> " + (next ? "ON" : "OFF") + " cmd=" + StartupCommand());
+                }
+                else
+                {
+                    LogoMod.Log("settings: startup toggle failed");
+                }
+            }
+            catch (Exception ex)
+            {
+                try { LogoMod.Log("settings: startup tap error: " + ex.Message); } catch { }
+            }
+        }
+
+        card.Tapped += (s, e) => ToggleStartup();
+
+        // Grid 没有背景时，文字/图标之间的空白区域不参与命中测试；盖一层近透明矩形，
+        // 整行都能点（与 v5 三行入口的 shield 同款做法）。
+        var shield = new Microsoft.UI.Xaml.Shapes.Rectangle();
+        try { shield.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(1, 0, 0, 0)); } catch { }
+        shield.Tapped += (s, e) =>
+        {
+            try { e.Handled = true; } catch { }
+            ToggleStartup();
+        };
+        card.Children.Add(shield);
+        try { Grid.SetRow(shield, row); } catch { }
+        try { ToolTipService.SetToolTip(shield, "点击切换开机自启动"); } catch { }
+
+        // 桥接回发 HomeStatus 后刷新状态（首次进入 / 点击切换后各跑一轮）。
+        ScheduleStartupRefresh(page, applySwitch, statusText, 0);
+
+        _startupSection = section;
+        _startupStatus = statusText;
+        _startupTitle = title;
+        LogoMod.Log($"settings: startup section ready, enabled={enabled}, cmd={StartupCommand()}");
+        return true;
+    }
+
+    /// <summary>桥接回发 HomeStatus 后把开关/文案同步到真实状态（12 轮 × 700ms）。</summary>
+    private static void ScheduleStartupRefresh(FrameworkElement page, Action<bool> apply, TextBlock statusText, int round)
+    {
+        if (round > 12)
+            return;
+        var queue = page.DispatcherQueue;
+        if (queue is null)
+            return;
+
+        Task.Delay(700).ContinueWith(_ =>
+        {
+            try
+            {
+                queue.TryEnqueue(() =>
+                {
+                    var on = StartupEnabled();
+                    try { apply?.Invoke(on); } catch { }
+                    if (statusText is not null)
+                    {
+                        SafeSetText(statusText, on ? "已开启" : "已关闭");
+                        try { statusText.Foreground = new SolidColorBrush(on ? StartupOnColor : StartupOffColor); } catch { }
+                    }
+                    ScheduleStartupRefresh(page, apply, statusText, round + 1);
+                });
+            }
+            catch { }
+        });
+    }
+
+    private static DependencyObject ParentOf(DependencyObject node)
+    {
+        try { return VisualTreeHelper.GetParent(node); } catch { return null; }
+    }
+
+    private static string SafeText(TextBlock tb)
+    {
+        try { return tb.Text ?? ""; } catch { return ""; }
+    }
+
+    private static void SafeSetText(TextBlock tb, string text)
+    {
+        try { tb.Text = text; } catch { }
+    }
+
+    /// <summary>从文案往上找卡片 Grid（含 BitmapIcon / InfoBadge 的那一层）。</summary>
+    private static Grid FindCardGrid(TextBlock label)
+    {
+        var node = (DependencyObject)label;
+        for (var level = 0; level < 6 && node is not null; level++)
+        {
+            node = ParentOf(node);
+            if (node is not Grid grid)
+                continue;
+            if (grid.Children is null || grid.Children.Count < 2)
+                continue;
+
+            for (var i = 0; i < grid.Children.Count; i++)
+            {
+                if (grid.Children[i] is BitmapIcon || grid.Children[i] is InfoBadge)
+                    return grid;
+            }
+        }
+        return null;
+    }
+
+    // ---- 开机自启动：状态/命令都走桥接（JiaoLong/HomeControl + HomeStatus）----
+    // 应用自身写 HKCU 会落进 MSIX 的包级虚拟 hive，登录时系统读不到；
+    // 桥接服务用用户令牌跑 reg.exe，写的是真实 HKCU。
+
+    private static bool StartupEnabled() => HomeMod.GetStartupEnabled();
+
+    private static bool SetStartup(bool enabled)
+    {
+        try
+        {
+            HomeMod.RequestStartup(enabled, StartupCommand());
+            return true;
+        }
+        catch (Exception ex)
+        {
+            try { LogoMod.Log("settings: startup request error: " + ex.Message); } catch { }
+            return false;
+        }
+    }
+
+    private static string StartupCommand() => "explorer.exe shell:AppsFolder\\" + PackageFamilyName() + "!App";
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetCurrentPackageFamilyName(ref int length, System.Text.StringBuilder name);
+
+    /// <summary>动态取包族名（换证书/Publisher 时 PFN 会变，不能写死）。</summary>
+    private static string PackageFamilyName()
+    {
+        try
+        {
+            var length = 0;
+            GetCurrentPackageFamilyName(ref length, null);
+            if (length > 0)
+            {
+                var sb = new System.Text.StringBuilder(length);
+                if (GetCurrentPackageFamilyName(ref length, sb) == 0)
+                    return sb.ToString();
+            }
+        }
+        catch { }
+
+        return "CCU.WinUI_fkb4sgs34zp4p";
     }
 
     // 诊断：可视树转储

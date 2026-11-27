@@ -75,18 +75,51 @@ total_sections = 3 * len(MOD_DLLS)
 if n != total_sections:
     raise SystemExit(f"deps.json sections matched: {n}, expected {total_sections}")
 
-# 5. manifest Publisher -> CN=JiaoLongCCU-Port
+# 5. manifest 显示名 + Publisher
+APP_NAME = "蛟龙控制台"
 mf_path = os.path.join(APP3, "AppxManifest.xml")
 mf = open(mf_path, encoding="utf-8").read()
 old_pub = 'Publisher="CN=AISTONE GLOBAL (SUZHOU) LIMITED, O=AISTONE GLOBAL (SUZHOU) LIMITED, L=Suzhou, S=Jiangsu, C=CN, OID.1.3.6.1.4.1.311.60.2.1.1=Suzhou, OID.1.3.6.1.4.1.311.60.2.1.2=Jiangsu, OID.1.3.6.1.4.1.311.60.2.1.3=CN, SERIALNUMBER=91320594321285131E, OID.2.5.4.15=Private Organization"'
 if old_pub in mf:
     mf = mf.replace(old_pub, 'Publisher="CN=JiaoLongCCU-Port"')
-    open(mf_path, "w", encoding="utf-8").write(mf)
     print("manifest: Publisher -> CN=JiaoLongCCU-Port")
 elif 'Publisher="CN=JiaoLongCCU-Port"' in mf:
     print("manifest: Publisher already JiaoLongCCU-Port")
 else:
     raise SystemExit("manifest: AISTONE publisher pattern not found")
+
+# 5.1 应用显示名：包名 / 开始菜单磁贴 / uap:DisplayName 三处全部改掉
+name_pairs = [
+    ("<DisplayName>Control Center Utility</DisplayName>", f"<DisplayName>{APP_NAME}</DisplayName>"),
+    ('uap:VisualElements DisplayName="机械革命控制中心"', f'uap:VisualElements DisplayName="{APP_NAME}"'),
+    ('uap:VisualElements DisplayName="Control Center Utility"', f'uap:VisualElements DisplayName="{APP_NAME}"'),
+    ("<uap:DisplayName>Control Center Utility</uap:DisplayName>", f"<uap:DisplayName>{APP_NAME}</uap:DisplayName>"),
+]
+renamed_mf = 0
+for old, new in name_pairs:
+    if old in mf:
+        mf = mf.replace(old, new)
+        renamed_mf += 1
+open(mf_path, "w", encoding="utf-8").write(mf)
+print(f"manifest: app name -> {APP_NAME} ({renamed_mf} field(s))")
+if APP_NAME not in mf:
+    raise SystemExit("manifest: display name replacement failed")
+
+# 5.2 语言包里的应用名（导航标题 / 关于卡片 / 托盘提示都取这些键）
+strings_dir = os.path.join(APP3, "Strings_Json")
+renamed_json = 0
+if os.path.isdir(strings_dir):
+    for name in sorted(os.listdir(strings_dir)):
+        if not name.lower().endswith(".json"):
+            continue
+        p = os.path.join(strings_dir, name)
+        s = open(p, encoding="utf-8", newline="").read()
+        s2 = re.sub(r'("strLogoTitle"\s*:\s*")[^"]*(")', r"\1" + APP_NAME + r"\2", s)
+        s2 = re.sub(r'("strLogoTitleControlCenter"\s*:\s*")[^"]*(")', r"\1" + APP_NAME + r"\2", s2)
+        if s2 != s:
+            open(p, "w", encoding="utf-8", newline="").write(s2)
+            renamed_json += 1
+print(f"strings: app name patched in {renamed_json} json file(s)")
 
 # 6. 删除 BlockMap / 签名（打包器重建）
 for f in ("AppxBlockMap.xml", "AppxSignature.p7x"):

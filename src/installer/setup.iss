@@ -78,7 +78,7 @@ Root: HKA64; Subkey: "SOFTWARE\OEM\GamingCenter2"; ValueType: dword; ValueName: 
 Root: HKA64; Subkey: "SOFTWARE\OEM\GamingCenter2"; ValueType: string; ValueName: "APPTarget"; ValueData: "Customize"
 Root: HKA64; Subkey: "SOFTWARE\OEM\GamingCenter2"; ValueType: string; ValueName: "Language"; ValueData: "zh-cn"
 Root: HKA64; Subkey: "SOFTWARE\OEM\GamingCenter2"; ValueType: dword; ValueName: "CustomizeTarget"; ValueData: "56"
-Root: HKA64; Subkey: "SOFTWARE\OEM\GamingCenter2"; ValueType: string; ValueName: "AppName"; ValueData: "机械革命控制中心"
+Root: HKA64; Subkey: "SOFTWARE\OEM\GamingCenter2"; ValueType: string; ValueName: "AppName"; ValueData: "蛟龙控制台"
 Root: HKA64; Subkey: "SOFTWARE\OEM\GamingCenter2"; ValueType: string; ValueName: "LanguageList"; ValueData: "en-us,zh-cn"
 Root: HKA64; Subkey: "SOFTWARE\OEM\GamingCenter2\ItemSupport"; ValueType: dword; ValueName: "ServiceLoadingReady"; ValueData: "1"
 Root: HKA64; Subkey: "SOFTWARE\OEM\GamingCenter2\ItemSupport"; ValueType: string; ValueName: "BIOS_PROJECT_ID"; ValueData: "ID6"
@@ -103,7 +103,7 @@ Name: "{group}\卸载蛟龙电竞控制台"; Filename: "{uninstallexe}"
 [Run]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install_service.ps1"" -Root ""{app}"""; Components: bridge; Flags: runhidden; StatusMsg: "正在注册桥接服务…"
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install_ui.ps1"" -Root ""{app}"""; Components: ui; Flags: runhidden; StatusMsg: "正在安装控制中心 UI（MSIX）…"
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""explorer.exe ('shell:AppsFolder\' + (Get-AppxPackage CCU.WinUI).PackageFamilyName + '!App')"""; Description: "立即启动 机械革命控制中心"; Components: ui; Flags: postinstall nowait skipifsilent runhidden
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""explorer.exe ('shell:AppsFolder\' + (Get-AppxPackage CCU.WinUI).PackageFamilyName + '!App')"""; Description: "立即启动 蛟龙控制台"; Components: ui; Flags: postinstall nowait skipifsilent runhidden
 Filename: "{sys}\shutdown.exe"; Parameters: "/r /t 10 /c ""蛟龙电竞控制台：系统将在 10 秒后重启，以使硬件控制层完全生效"""; Description: "立即重启电脑（强烈推荐：使硬件控制完全生效）"; Flags: postinstall nowait skipifsilent unchecked
 
 [UninstallRun]

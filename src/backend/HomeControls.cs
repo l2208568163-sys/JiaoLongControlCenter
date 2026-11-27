@@ -60,9 +60,62 @@ public sealed partial class ProtocolHandlers
             ["FanMaxRpmEnabled"] = _state.FanMaxRpmEnabled,
             ["TempWallEnabled"] = _state.TempWallEnabled,
             ["FreqLimitEnabled"] = _state.FreqLimitEnabled,
+
+            // 开机自启动（HKCU Run，由用户会话里的 reg.exe 落盘，绕开 MSIX 注册表虚拟化）
+            ["StartupEnabled"] = ReadUserStartup(),
         };
         await PublishAsync("JiaoLong/HomeStatus", payload, retain: true);
     }
+
+    // ---- 开机自启动（HKCU Run）----
+    // MSIX 默认对 HKCU 写入做包级虚拟化，应用自己写 Run 键只会落到虚拟 hive，
+    // 登录时系统读不到。这里由 SYSTEM 服务借 explorer 用户令牌跑 reg.exe（非打包进程），
+    // 写的是真实 HKCU。
+
+    private bool? _startupEnabled;
+
+    private bool ReadUserStartup()
+    {
+        if (_startupEnabled is bool cached) return cached;
+        _startupEnabled = QueryUserStartup();
+        return _startupEnabled.Value;
+    }
+
+    private static bool QueryUserStartup()
+    {
+        var ok = UserSessionRunner.RunInUserSession(
+            Path.Combine(Environment.SystemDirectory, "reg.exe"),
+            "query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\" /v JiaoLongControlCenter",
+            out var output);
+        return ok
+            && output.Contains("JiaoLongControlCenter", StringComparison.OrdinalIgnoreCase)
+            && output.Contains("REG_SZ", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool SetUserStartup(bool enable, string command)
+    {
+        var reg = Path.Combine(Environment.SystemDirectory, "reg.exe");
+        if (enable)
+        {
+            if (!IsValidStartupCommand(command)) return false;
+            UserSessionRunner.RunInUserSession(reg,
+                "add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\" /v JiaoLongControlCenter " +
+                "/t REG_SZ /d \"" + command + "\" /f", out _, 8000);
+        }
+        else
+        {
+            UserSessionRunner.RunInUserSession(reg,
+                "delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\" /v JiaoLongControlCenter /f",
+                out _, 8000);
+        }
+        return QueryUserStartup() == enable;
+    }
+
+    /// <summary>只接受「explorer.exe shell:AppsFolder\&lt;PFN&gt;!App」，防止任意命令进 Run。</summary>
+    private static bool IsValidStartupCommand(string command) =>
+        !string.IsNullOrWhiteSpace(command)
+        && command.StartsWith("explorer.exe shell:AppsFolder\\", StringComparison.OrdinalIgnoreCase)
+        && command.EndsWith("!App", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>SPL/SPPT 当前值：优先读固件，读不到用本地状态，再不行用默认。</summary>
     private int ReadCpuPowerLimit(byte subState, int? stateValue, int fallback)
@@ -101,6 +154,19 @@ public sealed partial class ProtocolHandlers
             case "GETSTATUS":
                 await SendHomeStatusAsync();
                 break;
+
+            // 开机自启动（真实 HKCU Run，经用户会话 reg.exe）
+            case "STARTUP_SET":
+            {
+                var enable = GetBool(root, "On", false);
+                var command = root.TryGetProperty("Command", out var cmdEl) && cmdEl.ValueKind == JsonValueKind.String
+                    ? cmdEl.GetString() ?? ""
+                    : "";
+                var ok = SetUserStartup(enable, command);
+                if (ok) _startupEnabled = enable;
+                Log.Info($"startup: set {enable} ok={ok}");
+                break;
+            }
 
             // CPU 卡
             case "TURBO":

@@ -49,6 +49,8 @@ public static class HomeMod
         /// <summary>限制频率开关（默认关，避免升级后改变原有睿频行为）。</summary>
         public bool FreqLimitEn;
         public string FanCpuRpm = "-", FanGpuRpm = "-", FanCpuDuty = "-", FanGpuDuty = "-";
+        /// <summary>开机自启动（桥接回发的真实 HKCU Run 状态）。</summary>
+        public bool StartupEn;
     }
 
     private static readonly HomeState State = new();
@@ -187,7 +189,7 @@ public static class HomeMod
     private static readonly Windows.UI.Color ColLabel = Windows.UI.Color.FromArgb(0xFF, 0x8F, 0x8A, 0x9B); // 标签（紫灰，压过标题）
     private static readonly Windows.UI.Color ColValue = Windows.UI.Color.FromArgb(0xFF, 0xB4, 0xAF, 0xC2); // 数值（比宿主 #A6A6A8 略亮）
     private static readonly Windows.UI.Color ColWarn = Windows.UI.Color.FromArgb(0xFF, 0xD3, 0xA8, 0x62); // 警示（低饱和琥珀）
-    private static readonly Windows.UI.Color ColSwitchOn = Windows.UI.Color.FromArgb(0xFF, 0x5B, 0x4B, 0xD6); // 品牌紫（侧边栏选中态提亮）
+    private static readonly Windows.UI.Color ColSwitchOn = Windows.UI.Color.FromArgb(0xFF, 0x5E, 0x5A, 0xE4); // 厂商开关紫（设置页取色，全应用同一个"开"色）
     private static readonly Windows.UI.Color ColTrackOff = Windows.UI.Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF);
     private static readonly Windows.UI.Color ColEdgeOff = Windows.UI.Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF);
     private static readonly Windows.UI.Color ColKnobOff = Windows.UI.Color.FromArgb(0xFF, 0x9A, 0x94, 0xA6);
@@ -463,7 +465,7 @@ public static class HomeMod
         Syncs.Add(() =>
         {
             TrySetText(val, FormatVal(get(), unit));
-            if (getEn != null) TrySetOpacity(val, getEn() ? 1.0 : 0.34);
+            if (getEn != null) TrySetOpacity(val, getEn() ? 1.0 : 0.45);
         });
 
         cluster.Children.Add(minus);
@@ -527,6 +529,25 @@ public static class HomeMod
     {
         public FrameworkElement Root = null!;
         public Action<bool> Apply = _ => { };
+    }
+
+    /// <summary>给设置页复用同一枚开关，避免两个页面各画一套。
+    /// 宿主投影下 Path/Canvas 若不可用则返回 null，调用方自行降级。</summary>
+    internal static FrameworkElement? NewSwitch(bool on, out Action<bool> apply)
+    {
+        apply = _ => { };
+        try
+        {
+            var ui = BuildSwitchUi();
+            ui.Apply(on);
+            apply = v => ui.Apply(v);
+            return ui.Root;
+        }
+        catch (Exception ex)
+        {
+            try { LogoMod.Log("switch: 复用失败 " + ex.Message); } catch { }
+            return null;
+        }
     }
 
     /// <summary>圆角矩形采样点（每角 seg 段折线拟合，屏幕坐标 y 向下）。</summary>
@@ -929,6 +950,23 @@ public static class HomeMod
         PublishRaw("{\"Action\":\"" + action + "\"" + extra + "}");
     }
 
+    // 设置页「开机自启动」共用这条 HomeControl 通道：命令发给桥接，状态由 HomeStatus 回发。
+
+    internal static bool GetStartupEnabled()
+    {
+        lock (StateLock) return State.StartupEn;
+    }
+
+    internal static void RequestStartup(bool on, string command)
+    {
+        var json = "{\"Action\":\"STARTUP_SET\",\"On\":" + (on ? "true" : "false")
+                 + ",\"Command\":\"" + JsonEscape(command) + "\"}";
+        PublishRaw(json);
+    }
+
+    private static string JsonEscape(string s) =>
+        (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+
     private static void OnMessage(string topic, string json)
     {
         try
@@ -965,6 +1003,7 @@ public static class HomeMod
                         State.FanRpmEn = GetBool(json, "FanMaxRpmEnabled", true);
                         State.TempWallEn = GetBool(json, "TempWallEnabled", true);
                         State.FreqLimitEn = GetBool(json, "FreqLimitEnabled", false);
+                        State.StartupEn = GetBool(json, "StartupEnabled");
                         var range = GetArrayRange(json, "GpuLockClocks");
                         if (range.HasValue)
                         {
