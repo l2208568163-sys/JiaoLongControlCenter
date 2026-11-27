@@ -1,14 +1,18 @@
-# ========== 构建产物 / 依赖 ==========
+# 构建产物
 bin/
 obj/
 publish/
 .vs/
 node_modules/
+__pycache__/
+*.pyc
+# 迁移前的旧目录，仅剩构建缓存
+Port/
 *.user
 *.suo
 *.cache
 
-# ========== 二进制与资源（不入库）==========
+# 二进制与资源
 *.exe
 *.dll
 *.pdb
@@ -32,7 +36,7 @@ node_modules/
 *.dmp
 *.nupkg
 
-# 图片 / 设计稿
+# 图片与字体
 *.png
 *.jpg
 *.jpeg
@@ -47,51 +51,29 @@ node_modules/
 *.woff
 *.woff2
 
-# ========== 厂商原始包与解包产物（版权内容，不入库）==========
+# 厂商原始包、解包与反编译产物
 ControlCenterX_5.56.60.34/
 JiaoLong7.3/
-Port/dist/bridge/
-_work/unpacked/
-_work/innoextract/
-_work/msix/
-_work/msix_patch/
-_work/bridge_publish/
-_work/publish_bridge/
-_work/deploy/
-_work/_pkg/
+_work/
+packaging/bridge/
 
-# 官方二进制反编译产物（可用 ilspycmd 重新生成，见 README）
-_work/decomp_ui/
-_work/decomp_svc/
-_work/decomp_old/
-_work/decomp_bridge/
-# 11-02/11-03 逆向取证产出的全量反编译转储（体量大且属厂商代码）
-_work/decomp_svc_full/
-_work/decomp_osdtp/
-
-# ========== 运行时/杂项 ==========
+# 运行时杂项
 .workbuddy/
 Thumbs.db
 desktop.ini
 *.orig
 *.bak
-
-# ========== 例外：随仓库分发的完整安装包 ==========
-# 安装包要开箱可用，因此上面的二进制 / 图片排除规则在这里被覆盖。
-# 注意：仅限 Port/dist/JiaoLongCCU-Port-v1.0/ 这一个目录，其余产出一律不入库。
-!Port/dist/
-!Port/dist/JiaoLongCCU-Port-v1.0/
-!Port/dist/JiaoLongCCU-Port-v1.0/**
-
-# ========== 例外：后端编译所需的第三方程序集 ==========
-# M2Mqtt.Net.dll 是 Apache-2.0 开源库（GnatMQ），HomeMod 编译必需，必须入库。
-!_work/logomod/refs/M2Mqtt.Net.dll
-
-# ========== 明确排除：对话/调试输出 ==========
-# _work 根目录下这些 .txt 都是调试与终端回显转储，属于过程记录，不入库
-_work/*.txt
 *.jsonl
-# 风扇曲线测试数据（运行时生成的临时状态）
-_work/curve_*.json
+src/scripts/*.txt
+src/scripts/*.png
 
+# 例外：随仓库分发的安装包载荷
+!packaging/
+!packaging/JiaoLongCCU-Port-v1.0/
+!packaging/JiaoLongCCU-Port-v1.0/**
 
+# 例外：UI 注入库编译所需程序集（Apache-2.0）
+!src/ui-patch/refs/M2Mqtt.Net.dll
+
+# 上面的例外不能把缓存目录也带进来
+packaging/JiaoLongCCU-Port-v1.0/payload/__pycache__/

@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>JiaoLongCCUBridge</AssemblyName>
+    <RootNamespace>JiaoLongCCUBridge</RootNamespace>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- 原生依赖优先取仓库内 payload，回落本机 JiaoLong7.3 -->
+    <_PayloadDir>$(MSBuildThisFileDirectory)..\..\packaging\JiaoLongCCU-Port-v1.0\payload</_PayloadDir>
+    <_LocalVendorDir>$(MSBuildThisFileDirectory)..\..\JiaoLong7.3</_LocalVendorDir>
+    <NativeBinDir Condition="Exists('$(_PayloadDir)\KaronOC.dll')">$(_PayloadDir)</NativeBinDir>
+    <NativeBinDir Condition="'$(NativeBinDir)' == '' And Exists('$(_LocalVendorDir)\KaronOC.dll')">$(_LocalVendorDir)</NativeBinDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.12" />
+    <PackageReference Include="MQTTnet" Version="4.3.7.1207" />
+    <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="10.0.12" />
+    <PackageReference Include="System.Management" Version="10.0.12" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(NativeBinDir)' != ''">
+    <!-- 原生依赖：KaronOC（GPU 超频）、WinRing0（EC / SMU 访问） -->
+    <None Include="$(NativeBinDir)\KaronOC.dll" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <None Include="$(NativeBinDir)\WinRing0x64.dll" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <None Include="$(NativeBinDir)\WinRing0x64.sys" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="CopyNativeDepsToPublish" AfterTargets="Publish" Condition="'$(NativeBinDir)' != ''">
+    <Copy SourceFiles="$(NativeBinDir)\KaronOC.dll;$(NativeBinDir)\WinRing0x64.dll;$(NativeBinDir)\WinRing0x64.sys"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="WarnMissingNativeDeps" BeforeTargets="Build"
+          Condition="'$(NativeBinDir)' == ''">
+    <Warning Text="未找到 KaronOC.dll / WinRing0x64.*，GPU 超频与 EC 直写功能将不可用。请确认 packaging/JiaoLongCCU-Port-v1.0/payload 存在。" />
+  </Target>
+
+</Project>
