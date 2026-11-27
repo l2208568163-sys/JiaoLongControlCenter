@@ -278,26 +278,6 @@ public static class HomeMod
         return tb;
     }
 
-    /// <summary>下拉三角用 Path.Fill：宿主投影没有 Path.Stroke setter。</summary>
-    private static Path MakeCaret()
-    {
-        var p = new Path { Width = 7, Height = 4, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.75 };
-        try { p.Margin = new Thickness(7, 1, 0, 0); } catch { }
-        try
-        {
-            var fig = new PathFigure { StartPoint = new Point(0, 0) };
-            fig.Segments.Add(new LineSegment { Point = new Point(7, 0) });
-            fig.Segments.Add(new LineSegment { Point = new Point(3.5, 3.6) });
-            try { fig.IsClosed = true; } catch { }
-            var geo = new PathGeometry();
-            geo.Figures.Add(fig);
-            p.Data = geo;
-        }
-        catch { }
-        TrySetFill(p, ColLabel);
-        return p;
-    }
-
     private static void BuildPanel(string kind)
     {
         BuildPanelsOnce();
@@ -322,15 +302,13 @@ public static class HomeMod
         var rows = new List<FrameworkElement>();
         Syncs.Clear();
 
-        // 组一：开关型（睿频 / 电源管理）
+        // 组一：开关型（睿频）
         // 「睿频」原来是「关闭睿频 + 已开启」双重否定：开关亮着反而代表睿频被关。
         // 现在开关=睿频本身，get/set 在 UI 层取反，桥接协议（On = 睿频启用）不变。
+        // 电源管理（高性能/平衡）已从本卡移除：电源计划在官方「电源」页有完整入口，
+        // 主页重复一份只会和 PL1/PL2 抢注意力。
         rows.Add(ToggleRow("睿频", () => !State.TurboOff,
             on => Publish("TURBO", $",\"On\":{(on ? "true" : "false")}"), GroupGap));
-
-        rows.Add(CycleRow("电源管理", new[] { "高性能", "平衡" },
-            () => State.PowerPlanHigh ? 0 : 1,
-            i => Publish("POWER_PLAN", $",\"High\":{(i == 0 ? "true" : "false")}"), GroupGap));
 
         // 组二：数值型（功耗墙 / 频率上限 / 温度墙），单位随行显示
         rows.Add(StepperRow("长时功耗 PL1", 15, 120, 1, () => State.Spl,
@@ -421,23 +399,6 @@ public static class HomeMod
     {
         var row = MakeRow(label, out var cluster, gap);
         AddEnableSwitch(cluster, get, set);
-        return row;
-    }
-
-    /// <summary>循环行：数值 + 一撇下拉暗示，整行可点。</summary>
-    private static FrameworkElement CycleRow(string label, string[] options, Func<int> get, Action<int> set, double gap)
-    {
-        var row = MakeRow(label, out var cluster, gap);
-        var val = NewValueText("");
-        val.Tapped += (s, e) =>
-        {
-            try { LogoMod.Log("tap cycle: " + label); set((get() + 1) % options.Length); }
-            catch (Exception ex) { LogoMod.Log("tap cycle err: " + ex.Message); }
-        };
-        Syncs.Add(() => TrySetText(val, options[Math.Clamp(get(), 0, options.Length - 1)]));
-        cluster.Children.Add(val);
-        cluster.Children.Add(MakeCaret());
-        LogoMod.Log("control: 循环 (" + label + ")");
         return row;
     }
 
