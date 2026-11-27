@@ -1,3 +1,5 @@
+#nullable enable annotations
+
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -15,17 +17,10 @@ using Windows.Foundation;
 namespace JiaoLongLogoMod;
 
 /// <summary>
-/// 主页监控卡控制项注入 v9：控制面板内联挂载于监控列表下方
-///（CPU 卡：温度等监控项之后；GPU 卡：显存等监控项之后），无齿轮、无弹窗。
-/// 宿主 CCUWinUI 经 IL 裁剪，大量 WinUI API 在运行时不存在（ToggleSwitch..ctor /
-/// StackPanel.Spacing / Control.Padding / Button.Flyout / ExceptionDispatchInfo 均已实测缺失）。
-/// 因此本文件只用「反编译 C# 代码里实证调用过」的 API：
-/// TextBlock(全套属性)/Grid/StackPanel(Orientation)/Canvas(SetLeft/SetTop)/Border/
-/// Path+PathGeometry+PathFigure+LineSegment/ContentDialog/Button(ctor+Width+Height)/
-/// M2Mqtt(官方 UI 同款客户端)。
-/// 富控件（Slider/ToggleSwitch/ComboBox）逐个隔离尝试，失败自动降级为
-/// 点击/步进 TextBlock——全部功能不依赖任何一个未实证 API。
-/// 每个危险引用独立小方法 + 调用点 try/catch（JIT 失败杀不死整个方法）。
+/// 把控制面板内联挂到主页三张监控卡的占位行（CPU / GPU / 风扇），不弹窗、不加齿轮。
+/// 宿主 CCUWinUI 经 IL 裁剪，ToggleSwitch / Slider / ComboBox 构造器、TextAlignment、
+/// Path.Stroke、StackPanel.Spacing 等 API 运行时不存在；这里只用反编译代码里实证
+/// 调用过的那些，并把危险 setter 各自隔离到独立方法，JIT 失败不影响调用方。
 /// </summary>
 public static class HomeMod
 {
@@ -73,7 +68,6 @@ public static class HomeMod
     // UI 引用
     private static readonly List<Action> Syncs = new();          // UI tick 回填
     private static Path? _cpuChartPath, _gpuChartPath;
-    private static TextBlock? _fanCpuRpmText, _fanGpuRpmText, _fanCpuDutyText, _fanGpuDutyText;
 
     // 入口
 
@@ -85,7 +79,7 @@ public static class HomeMod
             _started = true;
             if (pageObj is not Page page) return;
             _page = page;
-            LogoMod.Log("home: init v10 (unslop: 三列对齐 / 品牌紫开关)");
+            LogoMod.Log("home: init");
 
             var timer = page.DispatcherQueue.CreateTimer();
             timer.Interval = TimeSpan.FromMilliseconds(700);
@@ -153,14 +147,8 @@ public static class HomeMod
         catch (Exception ex) { LogoMod.Log($"home inline {kind}: " + ex.Message); }
     }
 
-    /// <summary>废弃齿轮+ContentDialog，控制面板作为 Grid 新行内联挂载在
-    /// 监控列表（温度/显存等）下方。宿主 UpdatePlaceholderItems 自身调用
-    /// new GridLength(0.0, GridUnitType.Pixel)，构造器实证可用；
-    /// RowDefinition.Add 万一失败则降级为占用最后一个已有行（占位行）。</summary>
-    /// <summary>控制面板挂进卡片 Grid 已有的占位填充行（监控列表下方的空白行）。
-    /// v9 教训：RowDefinitions.Add 会破坏宿主页面布局导致整窗黑屏（无异常、无崩溃）；
-    /// 而向既有行添加子元素是安全的（v8 Canvas 覆盖层实测）。占位行高度由宿主
-    /// UpdatePlaceholderItems 按剩余空间计算，内容过高会被裁剪——面板尽量紧凑。</summary>
+    /// <summary>挂进卡片 Grid 已有的占位行。RowDefinitions.Add 会让宿主布局死循环
+    /// （整窗黑屏且无异常），只能向既有行添加子元素；占位行高度由宿主计算，面板须紧凑。</summary>
     private static void AttachPanelInline(FrameworkElement card, string kind)
     {
         if (card is not Grid grid)
@@ -179,13 +167,10 @@ public static class HomeMod
         int row = grid.RowDefinitions.Count - 1;
         if (row < 0) { LogoMod.Log($"inline: {kind} grid has no rows"); return; }
 
-        // 三张卡的宿主列表内边距并不一致（实测右侧留白 CPU 34 / GPU 30 / 风扇 21 DIP），
-        // 所以右缩进按卡分别给，让每一枚开关的右缘都落在**本卡**数值列那条线上。
-        // 上缩进同理：把控制块和上方监控列表拉开，避免读成同一张表的第 N 行。
-        // CPU 卡监控只有 4 行（显卡卡 5 行），宿主列表行高固定导致 CPU 卡面板上方
-        // 多出一行空白，故沿用负 Margin 上拉（TranslateTransform 在 CsWinRT 投影下找不到）。
-        double top = kind switch { "cpu" => -32, "gpu" => -2, _ => 16 };
-        double right = kind switch { "cpu" => 16, "gpu" => 18, _ => 40 };
+        // 三张卡右侧留白不同，按卡给右缩进，让开关右缘落在本卡数值列上。
+        // CPU 卡监控少一行，用负 Margin 上拉（投影里没有 TranslateTransform）。
+        double top = kind switch { "cpu" => -40, "gpu" => -10, _ => 16 };
+        double right = kind switch { "cpu" => 18, "gpu" => 18, _ => 16 };
         try { panel.Margin = new Thickness(12, top, right, 0); LogoMod.Log($"inline: {kind} margin top={top} right={right}"); }
         catch (Exception ex) { LogoMod.Log("inline: margin failed " + ex.Message); }
         try { panel.VerticalAlignment = VerticalAlignment.Top; } catch { }
@@ -194,25 +179,13 @@ public static class HomeMod
         LogoMod.Log($"home: panel attached to {kind} existing row {row}");
     }
 
-    /// <summary>隔离：RenderTransform + TranslateTransform 引用单独成方法，
-    /// JIT 失败只废本方法不拖垮 AttachPanelInline（v4 教训：JIT 失败发生在调用边界）。</summary>
-    // SetTranslateY 已废弃：TranslateTransform 运行时类型在 CsWinRT 投影下找不到
-    // （asm.GetType 返回 null），改用负 Margin（v9f）。
-
-    /// <summary>隔离：只含 RowDefinition/Add 引用。GridLength 用宿主实证的构造器。</summary>
-    // 实测：RowDefinitions.Add 触发宿主布局死循环（整窗黑屏无异常），该路径已废弃。
-
     // 面板
 
     private static StackPanel? _cpuPanel, _gpuPanel, _fanPanel;
 
-    // ── 设计令牌（unslop v10）─────────────────────────────────────────
-    // 页面本身是「深紫近黑 + 刻度条」的仪表盘，注入区只做两件事：
-    // ① 三列（标签 / 数值 / 开关）落到同一条基线上，和宿主监控行的数值列对齐；
-    // ② 只引入一种新色——页面自己的品牌紫，其余全部用紫灰中性色。
-    // 青色 #2EC4FF 已废弃：整页唯一的第二种色相，且比宿主的紫刻度更亮。
+    // 开关用页面自身的品牌紫，其余保持紫灰中性色。
     private static readonly Windows.UI.Color ColLabel = Windows.UI.Color.FromArgb(0xFF, 0x8F, 0x8A, 0x9B); // 标签（紫灰，压过标题）
-    private static readonly Windows.UI.Color ColValue = Windows.UI.Color.FromArgb(0xFF, 0xC9, 0xC4, 0xD6); // 数值（比宿主 #A6A6A8 略亮）
+    private static readonly Windows.UI.Color ColValue = Windows.UI.Color.FromArgb(0xFF, 0xB4, 0xAF, 0xC2); // 数值（比宿主 #A6A6A8 略亮）
     private static readonly Windows.UI.Color ColWarn = Windows.UI.Color.FromArgb(0xFF, 0xD3, 0xA8, 0x62); // 警示（低饱和琥珀）
     private static readonly Windows.UI.Color ColSwitchOn = Windows.UI.Color.FromArgb(0xFF, 0x5B, 0x4B, 0xD6); // 品牌紫（侧边栏选中态提亮）
     private static readonly Windows.UI.Color ColTrackOff = Windows.UI.Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF);
@@ -223,19 +196,42 @@ public static class HomeMod
     private const double RowGap = 6;      // 行距（4px 网格，向宿主监控行的节奏靠）
     private const double GroupGap = 12;   // 组间距：开关组 / 数值组之间
     private const double PadV = 2;        // 标签行内上下留白
+    private const double WMinus = 22;   // −/+ 列宽
+    private const double SwitchGap = 8;   // 数值列与开关之间的缝
 
-    /// <summary>面板容器：左边距与监控文字对齐（宿主标签 x），右边距让出卡片内边距，
-    /// 使开关列右缘正好落在宿主数值列（3565 MHZ 那条右基线）上。</summary>
+    /// <summary>本轮面板里每一行的（标签, 控件簇），供 NewPanel 统一挂对齐逻辑。</summary>
+    private static readonly List<(TextBlock Label, StackPanel Cluster)> RowParts = new();
+
+    /// <summary>标签宽度用面板宽计算；行宽受内容反向影响，用行宽会自我放大。</summary>
     private static StackPanel NewPanel(string title, List<FrameworkElement> rows)
     {
         var panel = new StackPanel();
         try { panel.Margin = new Thickness(12, 0, 26, 0); } catch { }
         foreach (var r in rows) panel.Children.Add(r);
+
+        foreach (var (label, cluster) in RowParts)
+        {
+            var lb = label;
+            var cl = cluster;
+            Syncs.Add(() =>
+            {
+                try
+                {
+                    double pw = panel.ActualWidth, cw = cl.ActualWidth;
+                    if (pw <= 0 || cw <= 0) return;
+                    double target = pw - cw;
+                    if (target < 0) target = 0;
+                    double cur = lb.Width;
+                    if (double.IsNaN(cur) || Math.Abs(cur - target) > 0.5) lb.Width = target;
+                }
+                catch { }
+            });
+        }
+        RowParts.Clear();
         return panel;
     }
 
-    /// <summary>一行 = 标签 + 右对齐控件簇。行本身撑满面板宽度，
-    /// 标签宽度在布局后补成「行宽 − 簇宽」，于是簇的右缘永远贴着面板右缘。</summary>
+    /// <summary>一行 = 标签 + 控件簇；标签宽度 = 面板宽 − 簇宽。</summary>
     private static StackPanel MakeRow(string label, out StackPanel cluster, double gap)
     {
         var row = new StackPanel();
@@ -252,49 +248,8 @@ public static class HomeMod
 
         row.Children.Add(lb);
         row.Children.Add(cluster);
-        AttachRightAlign(row, lb, cluster);
+        RowParts.Add((lb, cluster));
         return row;
-    }
-
-    private static int _alignLogged;
-
-    /// <summary>三列对齐的唯一实现：行与簇的 ActualWidth 首次布局后才有值，
-    /// 所以挂在 UI tick 上；稳定后差值 &lt; 0.5 不再写 Width（避免无谓重排）。
-    /// 只用到 FrameworkElement.Width（宿主实证存在），不碰 TextAlignment（投影里没有）。</summary>
-    private static void AttachRightAlign(StackPanel row, TextBlock label, StackPanel cluster)
-    {
-        Syncs.Add(() =>
-        {
-            try
-            {
-                double rw = row.ActualWidth, cw = cluster.ActualWidth;
-                if (rw <= 0 || cw <= 0) return;
-                double target = rw - cw;
-                if (target < 0) target = 0;
-                double cur = label.Width;
-                if (double.IsNaN(cur) || Math.Abs(cur - target) > 0.5)
-                {
-                    if (_alignLogged < 8)
-                    {
-                        _alignLogged++;
-                        string p = "?", pp = "?";
-                        double pw = -1, ppw = -1;
-                        try
-                        {
-                            if (row.Parent is FrameworkElement pe)
-                            {
-                                p = pe.GetType().Name; pw = pe.ActualWidth;
-                                if (pe.Parent is FrameworkElement ppe) { pp = ppe.GetType().Name; ppw = ppe.ActualWidth; }
-                            }
-                        }
-                        catch { }
-                        LogoMod.Log($"align[{label.Text}]: row={rw:F0} cluster={cw:F0} label={target:F0} parent={p}/{pw:F0} grand={pp}/{ppw:F0}");
-                    }
-                    label.Width = target;
-                }
-            }
-            catch { }
-        });
     }
 
     private static void TrySetForeground(TextBlock tb, Windows.UI.Color c)
@@ -302,7 +257,7 @@ public static class HomeMod
         try { tb.Foreground = new SolidColorBrush(c); } catch { }
     }
 
-    /// <summary>数值文本：主文字色、14 号、与宿主监控数值同字号。</summary>
+    /// <summary>数值文字，与宿主监控同字号。</summary>
     private static TextBlock NewValueText(string text)
     {
         var tb = new TextBlock { Text = text, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
@@ -311,20 +266,17 @@ public static class HomeMod
         return tb;
     }
 
-    /// <summary>步进按钮：字形 16 号的 −/+，命中区靠 Padding 撑到约 20×24。
-    /// 不用按钮框、不用底色——页面里的按钮已经够多了，这里只要「可点」。</summary>
+    /// <summary>定宽 −/+ 步进按钮，整格可点。</summary>
     private static TextBlock NewStepButton(string glyph, Action onClick)
     {
         var tb = new TextBlock { Text = glyph, FontSize = 16, VerticalAlignment = VerticalAlignment.Center };
-        try { tb.Padding = new Thickness(5, 0, 5, 0); } catch { }
+        TrySetW(tb, WMinus);
         TrySetForeground(tb, ColLabel);
         tb.Tapped += (s, e) => { try { onClick(); } catch { } };
         return tb;
     }
 
-    /// <summary>下拉暗示：一枚 7×4 的实心小三角。用 Fill 不用 Stroke——
-    /// 宿主投影里 Path.Stroke 的 setter 不存在（反编译代码 0 引用，实测描边画不出来），
-    /// 而 Path.Fill 在 RadarMap 里被实证调用过。</summary>
+    /// <summary>下拉三角用 Path.Fill：宿主投影没有 Path.Stroke setter。</summary>
     private static Path MakeCaret()
     {
         var p = new Path { Width = 7, Height = 4, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.75 };
@@ -386,18 +338,17 @@ public static class HomeMod
             v => Publish("SPPT", $",\"Watts\":{v},\"Enabled\":{B(State.Pl2En)}"), "W",
             () => State.Pl2En, on => { State.Pl2En = on; Publish("SPPT", $",\"Watts\":{State.Sppt},\"Enabled\":{B(on)}"); }, RowGap));
 
-        // 「降压步数」已按需求替换为「限制频率」（FREQ_LIMIT，MHz 上限）
+        // 频率上限取代原来的降压步数。
         rows.Add(StepperRow("频率上限", 1200, Math.Max(5200, State.CpuNominalMhz), 100, () => State.FreqLimit,
             v => Publish("FREQ_LIMIT", $",\"Mhz\":{v},\"Enabled\":{B(State.FreqLimitEn)}"), "MHz",
             () => State.FreqLimitEn, on => { State.FreqLimitEn = on; Publish("FREQ_LIMIT", $",\"Mhz\":{State.FreqLimit},\"Enabled\":{B(on)}"); }, RowGap));
 
-        // 温度墙：从风扇卡移到 CPU 卡（TCC 目标温度，°C）
+        // 温度墙在 CPU 卡（TCC 目标温度）。
         rows.Add(StepperRow("温度墙", 40, 110, 1, () => State.TempWall,
             v => Publish("TEMP_WALL", $",\"Value\":{v},\"Enabled\":{B(State.TempWallEn)}"), "°C",
             () => State.TempWallEn, on => { State.TempWallEn = on; Publish("TEMP_WALL", $",\"Value\":{State.TempWall},\"Enabled\":{B(on)}"); }, 0));
 
-        // 频率曲线行移除——字号/行距放大后卡片高度不够，曲线会被底边裁掉；
-        // 如需恢复：rows.Add(caption) + rows.Add(ChartBox(_cpuChartPath))
+        // 曲线行已移除：卡片高度不够。
         _cpuChartPath = null;
 
         return NewPanel("处理器", rows);
@@ -423,13 +374,12 @@ public static class HomeMod
             v => Publish("GPU_LOCK_MHZ", $",\"Mhz\":{v},\"Enabled\":{B(State.LockEn)}"), "MHz",
             () => State.LockEn, on => { State.LockEn = on; Publish("GPU_LOCK_MHZ", $",\"Mhz\":{State.GpuLockMhz},\"Enabled\":{B(on)}"); }, 0));
 
-        // 频率曲线行移除（同 CPU，卡片高度不够）
         _gpuChartPath = null;
 
         return NewPanel("显卡", rows);
     }
 
-    // 风扇面板（自定义转速上限，固件 fn20/21 通道；「最大转速」开关已移除）
+    // 风扇面板：自定义转速上限
 
     private static TextBlock? _fanWarnText;
 
@@ -442,8 +392,7 @@ public static class HomeMod
             () => State.FanMaxRpm, v => Publish("MAX_FAN", $",\"Value\":{v},\"Enabled\":{B(State.FanRpmEn)}"), "RPM",
             () => State.FanRpmEn, on => { State.FanRpmEn = on; Publish("MAX_FAN", $",\"Value\":{State.FanMaxRpm},\"Enabled\":{B(on)}"); }, RowGap));
 
-        // 超转风险提示（>5800 显示）。去掉 ⚠ emoji 与句尾句号：页面里没有 emoji，
-        // 图标只属于宿主自己的闪电标记；这里只用一行低饱和琥珀文字。
+        // 超转提示，超过 5800 RPM 时显示。
         _fanWarnText = new TextBlock
         {
             Text = "超过 5800 RPM 有超转风险",
@@ -455,8 +404,6 @@ public static class HomeMod
         rows.Add(_fanWarnText);
         Syncs.Add(() => { if (_fanWarnText != null) TrySetOpacity(_fanWarnText, State.FanMaxRpm > 5800 ? 1.0 : 0.0); });
 
-        // 「最大转速」开关已按需求移除（最大转速 = 转速拉满 7000 的特例，直接把数值拉满即可）
-
         return NewPanel("风扇", rows);
     }
 
@@ -465,9 +412,7 @@ public static class HomeMod
         try { el.Opacity = o; } catch { }
     }
 
-    // 控件：开关 / 循环 / 步进。三种富控件（ToggleSwitch/Slider/ComboBox）在宿主
-    // 投影里构造器全部缺失（v9/v10 实测），留着「先试再降级」只会每次构建都抛一遍
-    // 异常、日志刷屏，所以直接只保留唯一可用的实现：自绘开关 + 文本步进。
+    // 宿主投影缺少富控件构造器，直接使用自绘开关与文本步进。
 
     /// <summary>开关行：行尾一枚自绘开关，状态即语义（不再有「已开启」文字）。</summary>
     private static FrameworkElement ToggleRow(string label, Func<bool> get, Action<bool> set, double gap)
@@ -477,7 +422,7 @@ public static class HomeMod
         return row;
     }
 
-    /// <summary>循环行：数值右对齐到列尾 + 一撇下拉暗示，整行可点。</summary>
+    /// <summary>循环行：数值 + 一撇下拉暗示，整行可点。</summary>
     private static FrameworkElement CycleRow(string label, string[] options, Func<int> get, Action<int> set, double gap)
     {
         var row = MakeRow(label, out var cluster, gap);
@@ -494,9 +439,7 @@ public static class HomeMod
         return row;
     }
 
-    /// <summary>步进行：[−] 数值 [+] 行尾开关。数值不设固定宽度——它天然贴住
-    /// 右侧的 + 与开关，于是所有数值的右缘落在同一条线上（负号因此会左右浮动，
-    /// 但那一列没有别的东西，读起来仍然是一对括号）。开关关闭时数值降不透明度。</summary>
+    /// <summary>步进行：[−] 数值 [+]，行尾可挂启用开关。</summary>
     private static FrameworkElement StepperRow(string label, int min, int max, int step,
         Func<int> get, Action<int> set, string unit, Func<bool>? getEn, Action<bool>? setEn, double gap)
     {
@@ -533,8 +476,7 @@ public static class HomeMod
 
     private static string B(bool v) => v ? "true" : "false";
 
-    /// <summary>行尾开关：开态用页面品牌紫 #5B4BD6，关态 8% 白轨道 + 一圈极淡描边。
-    /// 宿主投影裁掉了 ToggleSwitch，故用 Canvas + Path 自绘；Path 若不可用降级为 ● 文字点。</summary>
+    /// <summary>行尾开关：Canvas + Path 自绘；Path 不可用时降级为 ● 文字点。</summary>
     private static void AddEnableSwitch(StackPanel cluster, Func<bool>? getEn, Action<bool>? setEn)
     {
         if (getEn == null || setEn == null) return;
@@ -563,7 +505,7 @@ public static class HomeMod
         }
 
         var root = ui.Root;
-        try { root.Margin = new Thickness(8, 0, 0, 0); } catch { }
+        try { root.Margin = new Thickness(SwitchGap, 0, 0, 0); } catch { }
         root.Tapped += (s2, e) =>
         {
             try
@@ -645,9 +587,7 @@ public static class HomeMod
         try { path.Stroke = new SolidColorBrush(color); } catch { }
     }
 
-    /// <summary>隔离：自绘开关外观。轨道 40×22 胶囊 + 滑块 16 圆点，行程 20。
-    /// 开态整条轨道就是品牌紫；关态只有 8% 白和一圈 1px 描边，不用灰色实心
-    /// （实心灰在近黑卡片上会读成「禁用」）。</summary>
+    /// <summary>自绘开关：轨道胶囊 + 滑块圆点，按状态换色。</summary>
     private static SwitchUi BuildSwitchUi()
     {
         const double W = 44, H = 26;
@@ -678,7 +618,7 @@ public static class HomeMod
         return ui;
     }
 
-    // ：数值点击编辑（tap 值 → 内联 TextBox → 失焦提交）
+    // 数值点击编辑（点数值 → 内联 TextBox → 失焦提交）
 
     /// <summary>点数值文本：原位换成 TextBox，失焦时解析并提交（Clamp min/max）。
     /// TextBox/FocusState 若被宿主投影裁剪，仅本编辑功能不可用，不影响其它控制。</summary>
@@ -745,12 +685,15 @@ public static class HomeMod
             var mi = (System.Reflection.MethodInfo?)null;
             foreach (var m in bt.GetMethods())
                 if (m.Name == "Focus" && m.GetParameters().Length == 1) { mi = m; break; }
-            if (mi == null) mi = bt.GetMethod("Focus", Type.EmptyTypes);
-            if (mi != null)
+            if (mi != null && mi.GetParameters().Length > 0)
             {
                 var p0 = mi.GetParameters()[0];
                 var fsEnum = Enum.Parse(p0.ParameterType, "Programmatic");
                 mi.Invoke(box, new object[] { fsEnum });
+            }
+            else
+            {
+                mi?.Invoke(box, null);
             }
         }
         catch (Exception ex) { LogoMod.Log("edit: focus " + ex.Message); }
@@ -867,8 +810,7 @@ public static class HomeMod
         catch (Exception ex) { LogoMod.Log("edit: route " + ex.Message); }
     }
 
-    /// <summary>数值 + 单位统一成「数字 空格 单位」，全表一个格式。
-    /// 旧实现只给 W / MHz 拼单位，°C 和 RPM 直接被吞掉（95、5000 看不出是什么）。</summary>
+    /// <summary>数值与单位之间留一个空格。</summary>
     private static string FormatVal(double v, string unit) =>
         string.IsNullOrEmpty(unit) ? $"{v:0}" : $"{v:0} {unit}";
 
@@ -888,7 +830,7 @@ public static class HomeMod
         return p;
     }
 
-    /// <summary>图表行：Path 直接入列（Border.Child setter 也被裁剪，v5 实测——不套 Border）。</summary>
+    /// <summary>图表行：Path 直接入列（宿主没有 Border.Child setter）。</summary>
     private static FrameworkElement ChartBox(Path chart)
     {
         return chart;
@@ -945,7 +887,7 @@ public static class HomeMod
         {
             try
             {
-                // 只记每个 topic 的首条（遥测每秒 3 条，全记会把日志撑爆——v7 实测教训）
+                // 遥报频繁，每个 topic 只记首条。
                 if (_seenTopics.Add(e.Topic)) LogoMod.Log("mqtt rx: " + e.Topic + " (first)");
                 OnMessage(e.Topic, Encoding.UTF8.GetString(e.Message));
             }
@@ -1094,7 +1036,7 @@ public static class HomeMod
     }
 
     // 手写扁平 JSON 取值
-    // 宿主裁剪了 System.Text.Json 的 JsonElement.TryGetProperty（v4 实测），
+    // 宿主裁剪了 JsonElement.TryGetProperty，
     // 而载荷全是扁平对象——自己扫描，零依赖零风险。
 
     private static int JsonValueStart(string json, string key)
@@ -1188,17 +1130,6 @@ public static class HomeMod
         {
             try { sync(); } catch { }
         }
-
-        // 风扇信息
-        string fcr, fgr, fcd, fgd;
-        lock (StateLock)
-        {
-            fcr = State.FanCpuRpm; fgr = State.FanGpuRpm; fcd = State.FanCpuDuty; fgd = State.FanGpuDuty;
-        }
-        if (_fanCpuRpmText is not null) TrySetText(_fanCpuRpmText, fcr + " RPM");
-        if (_fanGpuRpmText is not null) TrySetText(_fanGpuRpmText, fgr + " RPM");
-        if (_fanCpuDutyText is not null) TrySetText(_fanCpuDutyText, fcd + " %");
-        if (_fanGpuDutyText is not null) TrySetText(_fanGpuDutyText, fgd + " %");
 
         // 图表
         List<double> cpuHist, gpuHist;
