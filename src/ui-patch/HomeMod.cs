@@ -67,13 +67,11 @@ public static class HomeMod
     private static MqttClient? _mqtt;
     private static readonly HashSet<string> _seenTopics = new(StringComparer.Ordinal);
     private static Page? _page;
-    private static bool _suppressEvents;
     private static int _refreshQueued;          // TryEnqueue 刷新去重
     private static bool _enqueueLogged;
 
     // UI 引用
     private static readonly List<Action> Syncs = new();          // UI tick 回填
-    private static readonly Dictionary<string, (DateTime At, string Json)> Pending = new(); // 滑块防抖提交
     private static Path? _cpuChartPath, _gpuChartPath;
     private static TextBlock? _fanCpuRpmText, _fanGpuRpmText, _fanCpuDutyText, _fanGpuDutyText;
 
@@ -87,7 +85,7 @@ public static class HomeMod
             _started = true;
             if (pageObj is not Page page) return;
             _page = page;
-            LogoMod.Log("home: init v9k2 (path switch ui)");
+            LogoMod.Log("home: init v10 (unslop: 三列对齐 / 品牌紫开关)");
 
             var timer = page.DispatcherQueue.CreateTimer();
             timer.Interval = TimeSpan.FromMilliseconds(700);
@@ -180,20 +178,16 @@ public static class HomeMod
 
         int row = grid.RowDefinitions.Count - 1;
         if (row < 0) { LogoMod.Log($"inline: {kind} grid has no rows"); return; }
-        try { panel.Margin = new Thickness(10, 4, 0, 2); } catch { } // v9e: 左缩进与监控文字对齐
+
+        // 三张卡的宿主列表内边距并不一致（实测右侧留白 CPU 34 / GPU 30 / 风扇 21 DIP），
+        // 所以右缩进按卡分别给，让每一枚开关的右缘都落在**本卡**数值列那条线上。
+        // 上缩进同理：把控制块和上方监控列表拉开，避免读成同一张表的第 N 行。
         // CPU 卡监控只有 4 行（显卡卡 5 行），宿主列表行高固定导致 CPU 卡面板上方
-        // 多出一行空白。TranslateTransform 运行时类型找不到（CsWinRT 投影），
-        // 改用负 Margin 上拉（Thickness 支持负值，纯布局无新 API）。
-        if (kind == "cpu")
-        {
-            try { panel.Margin = new Thickness(10, -44, 0, 2); LogoMod.Log("inline: cpu negative top margin -44"); }
-            catch (Exception ex) { LogoMod.Log("inline: neg margin failed " + ex.Message); }
-        }
-        else if (kind == "gpu")
-        {
-            try { panel.Margin = new Thickness(10, -14, 0, 2); LogoMod.Log("inline: gpu negative top margin -14"); }
-            catch (Exception ex) { LogoMod.Log("inline: neg margin failed " + ex.Message); }
-        }
+        // 多出一行空白，故沿用负 Margin 上拉（TranslateTransform 在 CsWinRT 投影下找不到）。
+        double top = kind switch { "cpu" => -32, "gpu" => -2, _ => 16 };
+        double right = kind switch { "cpu" => 16, "gpu" => 18, _ => 40 };
+        try { panel.Margin = new Thickness(12, top, right, 0); LogoMod.Log($"inline: {kind} margin top={top} right={right}"); }
+        catch (Exception ex) { LogoMod.Log("inline: margin failed " + ex.Message); }
         try { panel.VerticalAlignment = VerticalAlignment.Top; } catch { }
         grid.Children.Add(panel);
         Grid.SetRow(panel, row);
@@ -211,40 +205,122 @@ public static class HomeMod
     // 面板
 
     private static StackPanel? _cpuPanel, _gpuPanel, _fanPanel;
-    private static readonly Windows.UI.Color CpuLine = Windows.UI.Color.FromArgb(0xFF, 0x4C, 0xD9, 0x64);
-    private static readonly Windows.UI.Color GpuLine = Windows.UI.Color.FromArgb(0xFF, 0x9D, 0x7C, 0xFF);
 
+    // ── 设计令牌（unslop v10）─────────────────────────────────────────
+    // 页面本身是「深紫近黑 + 刻度条」的仪表盘，注入区只做两件事：
+    // ① 三列（标签 / 数值 / 开关）落到同一条基线上，和宿主监控行的数值列对齐；
+    // ② 只引入一种新色——页面自己的品牌紫，其余全部用紫灰中性色。
+    // 青色 #2EC4FF 已废弃：整页唯一的第二种色相，且比宿主的紫刻度更亮。
+    private static readonly Windows.UI.Color ColLabel = Windows.UI.Color.FromArgb(0xFF, 0x8F, 0x8A, 0x9B); // 标签（紫灰，压过标题）
+    private static readonly Windows.UI.Color ColValue = Windows.UI.Color.FromArgb(0xFF, 0xC9, 0xC4, 0xD6); // 数值（比宿主 #A6A6A8 略亮）
+    private static readonly Windows.UI.Color ColWarn = Windows.UI.Color.FromArgb(0xFF, 0xD3, 0xA8, 0x62); // 警示（低饱和琥珀）
+    private static readonly Windows.UI.Color ColSwitchOn = Windows.UI.Color.FromArgb(0xFF, 0x5B, 0x4B, 0xD6); // 品牌紫（侧边栏选中态提亮）
+    private static readonly Windows.UI.Color ColTrackOff = Windows.UI.Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF);
+    private static readonly Windows.UI.Color ColEdgeOff = Windows.UI.Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF);
+    private static readonly Windows.UI.Color ColKnobOff = Windows.UI.Color.FromArgb(0xFF, 0x9A, 0x94, 0xA6);
+    private static readonly Windows.UI.Color ColKnobOn = Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
+
+    private const double RowGap = 6;      // 行距（4px 网格，向宿主监控行的节奏靠）
+    private const double GroupGap = 12;   // 组间距：开关组 / 数值组之间
+    private const double PadV = 2;        // 标签行内上下留白
+
+    /// <summary>面板容器：左边距与监控文字对齐（宿主标签 x），右边距让出卡片内边距，
+    /// 使开关列右缘正好落在宿主数值列（3565 MHZ 那条右基线）上。</summary>
     private static StackPanel NewPanel(string title, List<FrameworkElement> rows)
     {
         var panel = new StackPanel();
-        // 不设固定宽度——卡片实际宽度不足 350 时固定宽会把右侧 +/− 挤出可点区域
-        // 去掉面板自带标题与分隔横线，功能行直接跟在监控列表下方；
-        // 左边距与上方监控文字（使用率/频率）垂直对齐（截图比对校准）
-        try { panel.Margin = new Thickness(10, 0, 0, 0); } catch { }
+        try { panel.Margin = new Thickness(12, 0, 26, 0); } catch { }
         foreach (var r in rows) panel.Children.Add(r);
         return panel;
     }
 
-    /// <summary>行容器：水平 StackPanel（Orientation 在 MEZone 系列实证可用）。
-    /// 行底距 10，与监控列表的行节奏一致。</summary>
-    private static StackPanel NewRow()
+    /// <summary>一行 = 标签 + 右对齐控件簇。行本身撑满面板宽度，
+    /// 标签宽度在布局后补成「行宽 − 簇宽」，于是簇的右缘永远贴着面板右缘。</summary>
+    private static StackPanel MakeRow(string label, out StackPanel cluster, double gap)
     {
         var row = new StackPanel();
         try { row.Orientation = Orientation.Horizontal; } catch { }
-        try { row.Margin = new Thickness(0, 0, 0, 4); } catch { }
+        try { row.Margin = new Thickness(0, 0, 0, gap); } catch { }
+
+        var lb = new TextBlock { Text = label, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+        try { lb.Padding = new Thickness(0, PadV, 12, PadV); } catch { }
+        TrySetForeground(lb, ColLabel);
+
+        cluster = new StackPanel();
+        try { cluster.Orientation = Orientation.Horizontal; } catch { }
+        try { cluster.VerticalAlignment = VerticalAlignment.Center; } catch { }
+
+        row.Children.Add(lb);
+        row.Children.Add(cluster);
+        AttachRightAlign(row, lb, cluster);
         return row;
     }
 
-    private static TextBlock NewLabel(string text)
+    /// <summary>三列对齐的唯一实现：行与簇的 ActualWidth 首次布局后才有值，
+    /// 所以挂在 UI tick 上；稳定后差值 &lt; 0.5 不再写 Width（避免无谓重排）。
+    /// 只用到 FrameworkElement.Width（宿主实证存在），不碰 TextAlignment（投影里没有）。</summary>
+    private static void AttachRightAlign(StackPanel row, TextBlock label, StackPanel cluster)
     {
-        // 字号 14 + 上下 Padding 5，与监控列表（使用率/频率）字号一致
-        return new TextBlock { Text = text, FontSize = 14, Padding = new Thickness(2, 4, 8, 4), VerticalAlignment = VerticalAlignment.Center };
+        Syncs.Add(() =>
+        {
+            try
+            {
+                double rw = row.ActualWidth, cw = cluster.ActualWidth;
+                if (rw <= 0 || cw <= 0) return;
+                double target = rw - cw;
+                if (target < 0) target = 0;
+                double cur = label.Width;
+                if (double.IsNaN(cur) || Math.Abs(cur - target) > 0.5) label.Width = target;
+            }
+            catch { }
+        });
     }
 
-    private static TextBlock NewTapText(string text, double fontSize = 14)
+    private static void TrySetForeground(TextBlock tb, Windows.UI.Color c)
     {
-        var tb = new TextBlock { Text = text, FontSize = fontSize, Padding = new Thickness(6, 4, 6, 4) };
+        try { tb.Foreground = new SolidColorBrush(c); } catch { }
+    }
+
+    /// <summary>数值文本：主文字色、14 号、与宿主监控数值同字号。</summary>
+    private static TextBlock NewValueText(string text)
+    {
+        var tb = new TextBlock { Text = text, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+        try { tb.Padding = new Thickness(3, 0, 3, 0); } catch { }
+        TrySetForeground(tb, ColValue);
         return tb;
+    }
+
+    /// <summary>步进按钮：字形 16 号的 −/+，命中区靠 Padding 撑到约 20×24。
+    /// 不用按钮框、不用底色——页面里的按钮已经够多了，这里只要「可点」。</summary>
+    private static TextBlock NewStepButton(string glyph, Action onClick)
+    {
+        var tb = new TextBlock { Text = glyph, FontSize = 16, VerticalAlignment = VerticalAlignment.Center };
+        try { tb.Padding = new Thickness(5, 0, 5, 0); } catch { }
+        TrySetForeground(tb, ColLabel);
+        tb.Tapped += (s, e) => { try { onClick(); } catch { } };
+        return tb;
+    }
+
+    /// <summary>下拉暗示：一枚 7×4 的实心小三角。用 Fill 不用 Stroke——
+    /// 宿主投影里 Path.Stroke 的 setter 不存在（反编译代码 0 引用，实测描边画不出来），
+    /// 而 Path.Fill 在 RadarMap 里被实证调用过。</summary>
+    private static Path MakeCaret()
+    {
+        var p = new Path { Width = 7, Height = 4, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.75 };
+        try { p.Margin = new Thickness(7, 1, 0, 0); } catch { }
+        try
+        {
+            var fig = new PathFigure { StartPoint = new Point(0, 0) };
+            fig.Segments.Add(new LineSegment { Point = new Point(7, 0) });
+            fig.Segments.Add(new LineSegment { Point = new Point(3.5, 3.6) });
+            try { fig.IsClosed = true; } catch { }
+            var geo = new PathGeometry();
+            geo.Figures.Add(fig);
+            p.Data = geo;
+        }
+        catch { }
+        TrySetFill(p, ColLabel);
+        return p;
     }
 
     private static void BuildPanel(string kind)
@@ -271,33 +347,33 @@ public static class HomeMod
         var rows = new List<FrameworkElement>();
         Syncs.Clear();
 
-        // 核心/线程信息行移除（用户要求，无实际用处）
+        // 组一：开关型（睿频 / 电源管理）
+        // 「睿频」原来是「关闭睿频 + 已开启」双重否定：开关亮着反而代表睿频被关。
+        // 现在开关=睿频本身，get/set 在 UI 层取反，桥接协议（On = 睿频启用）不变。
+        rows.Add(ToggleRow("睿频", () => !State.TurboOff,
+            on => Publish("TURBO", $",\"On\":{(on ? "true" : "false")}"), GroupGap));
 
-        // 关闭睿频（开关）
-        rows.Add(ToggleRow("关闭睿频", () => State.TurboOff, on => Publish("TURBO", $",\"On\":{(!on ? "true" : "false")}")));
-
-        // 电源管理（循环）
         rows.Add(CycleRow("电源管理", new[] { "高性能", "平衡" },
             () => State.PowerPlanHigh ? 0 : 1,
-            i => Publish("POWER_PLAN", $",\"High\":{(i == 0 ? "true" : "false")}")));
+            i => Publish("POWER_PLAN", $",\"High\":{(i == 0 ? "true" : "false")}"), GroupGap));
 
-        // 功耗墙/降压（步进）
+        // 组二：数值型（功耗墙 / 频率上限 / 温度墙），单位随行显示
         rows.Add(StepperRow("长时功耗 PL1", 15, 120, 1, () => State.Spl,
             v => Publish("SPL", $",\"Watts\":{v},\"Enabled\":{B(State.Pl1En)}"), "W",
-            () => State.Pl1En, on => { State.Pl1En = on; Publish("SPL", $",\"Watts\":{State.Spl},\"Enabled\":{B(on)}"); }));
+            () => State.Pl1En, on => { State.Pl1En = on; Publish("SPL", $",\"Watts\":{State.Spl},\"Enabled\":{B(on)}"); }, RowGap));
         rows.Add(StepperRow("短时功耗 PL2", 15, 130, 1, () => State.Sppt,
             v => Publish("SPPT", $",\"Watts\":{v},\"Enabled\":{B(State.Pl2En)}"), "W",
-            () => State.Pl2En, on => { State.Pl2En = on; Publish("SPPT", $",\"Watts\":{State.Sppt},\"Enabled\":{B(on)}"); }));
+            () => State.Pl2En, on => { State.Pl2En = on; Publish("SPPT", $",\"Watts\":{State.Sppt},\"Enabled\":{B(on)}"); }, RowGap));
 
         // 「降压步数」已按需求替换为「限制频率」（FREQ_LIMIT，MHz 上限）
-        rows.Add(StepperRow("限制频率", 1200, Math.Max(5200, State.CpuNominalMhz), 100, () => State.FreqLimit,
+        rows.Add(StepperRow("频率上限", 1200, Math.Max(5200, State.CpuNominalMhz), 100, () => State.FreqLimit,
             v => Publish("FREQ_LIMIT", $",\"Mhz\":{v},\"Enabled\":{B(State.FreqLimitEn)}"), "MHz",
-            () => State.FreqLimitEn, on => { State.FreqLimitEn = on; Publish("FREQ_LIMIT", $",\"Mhz\":{State.FreqLimit},\"Enabled\":{B(on)}"); }));
+            () => State.FreqLimitEn, on => { State.FreqLimitEn = on; Publish("FREQ_LIMIT", $",\"Mhz\":{State.FreqLimit},\"Enabled\":{B(on)}"); }, RowGap));
 
         // 温度墙：从风扇卡移到 CPU 卡（TCC 目标温度，°C）
         rows.Add(StepperRow("温度墙", 40, 110, 1, () => State.TempWall,
             v => Publish("TEMP_WALL", $",\"Value\":{v},\"Enabled\":{B(State.TempWallEn)}"), "°C",
-            () => State.TempWallEn, on => { State.TempWallEn = on; Publish("TEMP_WALL", $",\"Value\":{State.TempWall},\"Enabled\":{B(on)}"); }));
+            () => State.TempWallEn, on => { State.TempWallEn = on; Publish("TEMP_WALL", $",\"Value\":{State.TempWall},\"Enabled\":{B(on)}"); }, 0));
 
         // 频率曲线行移除——字号/行距放大后卡片高度不够，曲线会被底边裁掉；
         // 如需恢复：rows.Add(caption) + rows.Add(ChartBox(_cpuChartPath))
@@ -312,17 +388,19 @@ public static class HomeMod
     {
         var rows = new List<FrameworkElement>();
 
-        rows.Add(ToggleRow("显卡超频", () => State.GpuOcOn, on => Publish("GPU_OC", $",\"On\":{(on ? "true" : "false")}")));
+        rows.Add(ToggleRow("显卡超频", () => State.GpuOcOn, on => Publish("GPU_OC", $",\"On\":{(on ? "true" : "false")}"), GroupGap));
         rows.Add(StepperRow("核心偏移", 0, 250, 10, () => State.GpuCoreOffset,
             v => Publish("GPU_CORE_OFFSET", $",\"Mhz\":{v},\"Enabled\":{B(State.CoreEn)}"), "MHz",
-            () => State.CoreEn, on => { State.CoreEn = on; Publish("GPU_CORE_OFFSET", $",\"Mhz\":{State.GpuCoreOffset},\"Enabled\":{B(on)}"); }));
+            () => State.CoreEn, on => { State.CoreEn = on; Publish("GPU_CORE_OFFSET", $",\"Mhz\":{State.GpuCoreOffset},\"Enabled\":{B(on)}"); }, RowGap));
         rows.Add(StepperRow("显存偏移", 0, 1000, 50, () => State.GpuMemOffset,
             v => Publish("GPU_MEM_OFFSET", $",\"Mhz\":{v},\"Enabled\":{B(State.MemEn)}"), "MHz",
-            () => State.MemEn, on => { State.MemEn = on; Publish("GPU_MEM_OFFSET", $",\"Mhz\":{State.GpuMemOffset},\"Enabled\":{B(on)}"); }));
-        rows.Add(ToggleRow("锁定频率", () => State.GpuLockOn, on => Publish("GPU_LOCK", $",\"On\":{(on ? "true" : "false")}")));
-        rows.Add(StepperRow("锁定频率值", 210, 3105, 15, () => State.GpuLockMhz,
+            () => State.MemEn, on => { State.MemEn = on; Publish("GPU_MEM_OFFSET", $",\"Mhz\":{State.GpuMemOffset},\"Enabled\":{B(on)}"); }, GroupGap));
+
+        // 「频率锁定」与「锁定值」是一件事的两行：开关管启停，数值管目标。
+        rows.Add(ToggleRow("频率锁定", () => State.GpuLockOn, on => Publish("GPU_LOCK", $",\"On\":{(on ? "true" : "false")}"), RowGap));
+        rows.Add(StepperRow("锁定值", 210, 3105, 15, () => State.GpuLockMhz,
             v => Publish("GPU_LOCK_MHZ", $",\"Mhz\":{v},\"Enabled\":{B(State.LockEn)}"), "MHz",
-            () => State.LockEn, on => { State.LockEn = on; Publish("GPU_LOCK_MHZ", $",\"Mhz\":{State.GpuLockMhz},\"Enabled\":{B(on)}"); }));
+            () => State.LockEn, on => { State.LockEn = on; Publish("GPU_LOCK_MHZ", $",\"Mhz\":{State.GpuLockMhz},\"Enabled\":{B(on)}"); }, 0));
 
         // 频率曲线行移除（同 CPU，卡片高度不够）
         _gpuChartPath = null;
@@ -339,18 +417,20 @@ public static class HomeMod
         var rows = new List<FrameworkElement>();
 
         // 自定义风扇转速（0-7000，步进 100；>5800 走风险提示）
-        rows.Add(StepperRow("自定义风扇转速", 0, 7000, 100,
+        rows.Add(StepperRow("转速上限", 0, 7000, 100,
             () => State.FanMaxRpm, v => Publish("MAX_FAN", $",\"Value\":{v},\"Enabled\":{B(State.FanRpmEn)}"), "RPM",
-            () => State.FanRpmEn, on => { State.FanRpmEn = on; Publish("MAX_FAN", $",\"Value\":{State.FanMaxRpm},\"Enabled\":{B(on)}"); }));
+            () => State.FanRpmEn, on => { State.FanRpmEn = on; Publish("MAX_FAN", $",\"Value\":{State.FanMaxRpm},\"Enabled\":{B(on)}"); }, RowGap));
 
-        // 超转风险提示（>5800 显示）
+        // 超转风险提示（>5800 显示）。去掉 ⚠ emoji 与句尾句号：页面里没有 emoji，
+        // 图标只属于宿主自己的闪电标记；这里只用一行低饱和琥珀文字。
         _fanWarnText = new TextBlock
         {
-            Text = "⚠ 超过系统上限 5800 RPM，风扇超转有损坏风险",
+            Text = "超过 5800 RPM 有超转风险",
             FontSize = 12,
             Opacity = 0,
         };
-        try { _fanWarnText.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFF, 0x6A, 0x4C)); } catch { }
+        try { _fanWarnText.Margin = new Thickness(0, -2, 0, 0); } catch { }
+        TrySetForeground(_fanWarnText, ColWarn);
         rows.Add(_fanWarnText);
         Syncs.Add(() => { if (_fanWarnText != null) TrySetOpacity(_fanWarnText, State.FanMaxRpm > 5800 ? 1.0 : 0.0); });
 
@@ -364,158 +444,77 @@ public static class HomeMod
         try { el.Opacity = o; } catch { }
     }
 
-    private static StackPanel WrapRow(params FrameworkElement[] children)
+    // 控件：开关 / 循环 / 步进。三种富控件（ToggleSwitch/Slider/ComboBox）在宿主
+    // 投影里构造器全部缺失（v9/v10 实测），留着「先试再降级」只会每次构建都抛一遍
+    // 异常、日志刷屏，所以直接只保留唯一可用的实现：自绘开关 + 文本步进。
+
+    /// <summary>开关行：行尾一枚自绘开关，状态即语义（不再有「已开启」文字）。</summary>
+    private static FrameworkElement ToggleRow(string label, Func<bool> get, Action<bool> set, double gap)
     {
-        var row = NewRow();
-        foreach (var c in children) row.Children.Add(c);
+        var row = MakeRow(label, out var cluster, gap);
+        AddEnableSwitch(cluster, get, set);
         return row;
     }
 
-    // 控件：开关 / 循环 / 步进（富控件尝试 + TextBlock 降级）
-
-    /// <summary>开关行：优先 ToggleSwitch；ctor 缺失（实测）则降级为点击 TextBlock。
-    /// 注意：富控件构造必须在独立方法里——宿主投影缺成员时整个方法无法 JIT，
-    /// 且 try/catch 必须包在「调用点」（v4 实测教训：JIT 失败发生在调用边界）。</summary>
-    private static FrameworkElement ToggleRow(string label, Func<bool> get, Action<bool> set)
+    /// <summary>循环行：数值右对齐到列尾 + 一撇下拉暗示，整行可点。</summary>
+    private static FrameworkElement CycleRow(string label, string[] options, Func<int> get, Action<int> set, double gap)
     {
-        var row = NewRow();
-        row.Children.Add(NewLabel(label));
-
-        bool ok = false;
-        try { ok = TryAddToggleSwitch(row, get, set); } catch (Exception ex) { LogoMod.Log("control: ToggleSwitch JIT 失败: " + ex.Message); ok = false; }
-        if (ok) return row;
-
-        // 降级：点击切换（本方法不引用 ToggleSwitch）
-        var fallback = NewTapText("");
-        TrySetW(fallback, 110);
-        fallback.Tapped += (s, e) =>
+        var row = MakeRow(label, out var cluster, gap);
+        var val = NewValueText("");
+        val.Tapped += (s, e) =>
         {
-            try { LogoMod.Log("tap toggle: " + label); set(!get()); } catch (Exception ex) { LogoMod.Log("tap toggle err: " + ex.Message); }
+            try { LogoMod.Log("tap cycle: " + label); set((get() + 1) % options.Length); }
+            catch (Exception ex) { LogoMod.Log("tap cycle err: " + ex.Message); }
         };
-        Syncs.Add(() => TrySetText(fallback, get() ? "已开启" : "已关闭"));
-        row.Children.Add(fallback);
-        LogoMod.Log("control: 降级-点击开关 (" + label + ")");
+        Syncs.Add(() => TrySetText(val, options[Math.Clamp(get(), 0, options.Length - 1)]));
+        cluster.Children.Add(val);
+        cluster.Children.Add(MakeCaret());
+        LogoMod.Log("control: 循环 (" + label + ")");
         return row;
     }
 
-    /// <summary>隔离：只含 ToggleSwitch 引用。JIT 失败返回 false（调用方走降级）。</summary>
-    private static bool TryAddToggleSwitch(StackPanel row, Func<bool> get, Action<bool> set)
-    {
-        try
-        {
-            var ts = new ToggleSwitch { OnContent = "开", OffContent = "关", FontSize = 11 };
-            ts.Toggled += (s, e) =>
-            {
-                if (_suppressEvents) return;
-                set(ts.IsOn);
-            };
-            Syncs.Add(() =>
-            {
-                _suppressEvents = true;
-                try { ts.IsOn = get(); } catch { }
-                _suppressEvents = false;
-            });
-            row.Children.Add(ts);
-            LogoMod.Log("control: ToggleSwitch OK");
-            return true;
-        }
-        catch (Exception ex)
-        {
-            LogoMod.Log("control: ToggleSwitch 不可用，走降级: " + ex.Message);
-            return false;
-        }
-    }
-
-    /// <summary>循环行：优先 ComboBox；缺失则降级为点击切换 TextBlock。</summary>
-    private static FrameworkElement CycleRow(string label, string[] options, Func<int> get, Action<int> set)
-    {
-        var row = NewRow();
-        row.Children.Add(NewLabel(label));
-
-        bool ok = false;
-        try { ok = TryAddComboBox(row, options, get, set); } catch (Exception ex) { LogoMod.Log("control: ComboBox JIT 失败: " + ex.Message); ok = false; }
-        if (ok) return row;
-
-        var fallback = NewTapText("");
-        TrySetW(fallback, 90);
-        fallback.Tapped += (s, e) =>
-        {
-            try { LogoMod.Log("tap cycle: " + label); set((get() + 1) % options.Length); } catch (Exception ex) { LogoMod.Log("tap cycle err: " + ex.Message); }
-        };
-        Syncs.Add(() => TrySetText(fallback, options[Math.Clamp(get(), 0, options.Length - 1)]));
-        row.Children.Add(fallback);
-        LogoMod.Log("control: 降级-点击循环 (" + label + ")");
-        return row;
-    }
-
-    /// <summary>隔离：只含 ComboBox 引用。</summary>
-    private static bool TryAddComboBox(StackPanel row, string[] options, Func<int> get, Action<int> set)
-    {
-        try
-        {
-            var combo = new ComboBox();
-            TrySetW(combo, 110);
-            foreach (var o in options) combo.Items.Add(o);
-            combo.SelectionChanged += (s, e) =>
-            {
-                if (_suppressEvents) return;
-                if (combo.SelectedIndex >= 0) set(combo.SelectedIndex);
-            };
-            Syncs.Add(() =>
-            {
-                _suppressEvents = true;
-                try { combo.SelectedIndex = Math.Clamp(get(), 0, options.Length - 1); } catch { }
-                _suppressEvents = false;
-            });
-            row.Children.Add(combo);
-            LogoMod.Log("control: ComboBox OK");
-            return true;
-        }
-        catch (Exception ex)
-        {
-            LogoMod.Log("control: ComboBox 不可用，走降级: " + ex.Message);
-            return false;
-        }
-    }
-
-    /// <summary>步进行：优先 Slider（ValueChanged 防抖提交，本应用无 PointerReleased）；
-    /// 缺失则降级为 −/+ 点击 TextBlock。</summary>
+    /// <summary>步进行：[−] 数值 [+] 行尾开关。数值不设固定宽度——它天然贴住
+    /// 右侧的 + 与开关，于是所有数值的右缘落在同一条线上（负号因此会左右浮动，
+    /// 但那一列没有别的东西，读起来仍然是一对括号）。开关关闭时数值降不透明度。</summary>
     private static FrameworkElement StepperRow(string label, int min, int max, int step,
-        Func<int> get, Action<int> set, string unit, Func<bool>? getEn = null, Action<bool>? setEn = null)
+        Func<int> get, Action<int> set, string unit, Func<bool>? getEn, Action<bool>? setEn, double gap)
     {
-        var row = NewRow();
-        row.Children.Add(NewLabel(label));
+        var row = MakeRow(label, out var cluster, gap);
 
-        bool ok = false;
-        try { ok = TryAddSlider(row, label, min, max, step, get, set, unit); } catch (Exception ex) { LogoMod.Log("control: Slider JIT 失败 (" + label + "): " + ex.Message); ok = false; }
-        if (ok) { AddEnableSwitch(row, getEn, setEn); return row; }
+        var val = NewValueText("");
+        var minus = NewStepButton("−", () =>
+        {
+            if (getEn != null && !getEn()) return;
+            LogoMod.Log("tap minus: " + label);
+            set(Math.Max(min, get() - step));
+        });
+        var plus = NewStepButton("+", () =>
+        {
+            if (getEn != null && !getEn()) return;
+            LogoMod.Log("tap plus: " + label);
+            set(Math.Min(max, get() + step));
+        });
 
-        var fallbackVal = NewTapText("");
-        TrySetW(fallbackVal, 70);
-        var minus = NewTapText("−", 14);
-        var plus = NewTapText("+", 14);
-        try { minus.Padding = new Thickness(10, 6, 10, 6); plus.Padding = new Thickness(10, 6, 10, 6); } catch { }
-        minus.Tapped += (s, e) => { try { if (getEn != null && !getEn()) return; LogoMod.Log("tap minus: " + label); set(Math.Max(min, get() - step)); } catch (Exception ex) { LogoMod.Log("tap minus err: " + ex.Message); } };
-        plus.Tapped += (s, e) => { try { if (getEn != null && !getEn()) return; LogoMod.Log("tap plus: " + label); set(Math.Min(max, get() + step)); } catch (Exception ex) { LogoMod.Log("tap plus err: " + ex.Message); } };
-        AttachTapEdit(fallbackVal, get, set, min, max, getEn); // v9i：点数值直接编辑
+        AttachTapEdit(val, get, set, min, max, getEn); // 点数值直接编辑
         Syncs.Add(() =>
         {
-            TrySetText(fallbackVal, FormatVal(get(), unit));
-            if (getEn != null) { try { TrySetOpacity(fallbackVal, getEn() ? 1.0 : 0.45); } catch { } }
+            TrySetText(val, FormatVal(get(), unit));
+            if (getEn != null) TrySetOpacity(val, getEn() ? 1.0 : 0.34);
         });
-        row.Children.Add(minus);
-        row.Children.Add(fallbackVal);
-        row.Children.Add(plus);
-        AddEnableSwitch(row, getEn, setEn);
-        LogoMod.Log("control: 降级-步进 (" + label + (getEn != null ? " +开关" : "") + ")");
+
+        cluster.Children.Add(minus);
+        cluster.Children.Add(val);
+        cluster.Children.Add(plus);
+        AddEnableSwitch(cluster, getEn, setEn);
+        LogoMod.Log("control: 步进 (" + label + ")");
         return row;
     }
 
     private static string B(bool v) => v ? "true" : "false";
 
-    /// <summary>行尾启用开关（v9k）：完整开关外观 —— 圆角轨道 + 圆形滑块。
-    /// 宿主投影裁掉了 ToggleSwitch，故用 Canvas+Border 自绘；Border 若被裁则降级为 ● 文字点。</summary>
-    private static void AddEnableSwitch(StackPanel row, Func<bool>? getEn, Action<bool>? setEn)
+    /// <summary>行尾开关：开态用页面品牌紫 #5B4BD6，关态 8% 白轨道 + 一圈极淡描边。
+    /// 宿主投影裁掉了 ToggleSwitch，故用 Canvas + Path 自绘；Path 若不可用降级为 ● 文字点。</summary>
+    private static void AddEnableSwitch(StackPanel cluster, Func<bool>? getEn, Action<bool>? setEn)
     {
         if (getEn == null || setEn == null) return;
 
@@ -525,9 +524,8 @@ public static class HomeMod
 
         if (ui == null)
         {
-            // 降级：●/○ 文字点
-            var dot = NewTapText("", 14);
-            try { dot.Padding = new Thickness(8, 2, 4, 2); } catch { }
+            var dot = new TextBlock { Text = "", FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+            try { dot.Padding = new Thickness(10, 0, 0, 0); } catch { }
             dot.Tapped += (s2, e) =>
             {
                 try { bool on = !getEn(); LogoMod.Log("tap enable -> " + (on ? "on" : "off")); setEn(on); }
@@ -537,19 +535,14 @@ public static class HomeMod
             {
                 bool on = getEn();
                 TrySetText(dot, on ? "●" : "○");
-                try
-                {
-                    dot.Foreground = on
-                        ? new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x2E, 0xC5, 0xFF))
-                        : new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x88, 0x88, 0x88));
-                }
-                catch { }
+                TrySetForeground(dot, on ? ColSwitchOn : ColKnobOff);
             });
-            row.Children.Add(dot);
+            cluster.Children.Add(dot);
             return;
         }
 
         var root = ui.Root;
+        try { root.Margin = new Thickness(8, 0, 0, 0); } catch { }
         root.Tapped += (s2, e) =>
         {
             try
@@ -563,7 +556,7 @@ public static class HomeMod
         };
         Syncs.Add(() => ui.Apply(getEn()));
         ui.Apply(getEn());
-        row.Children.Add(root);
+        cluster.Children.Add(root);
         LogoMod.Log("control: 开关已挂载（Canvas 自绘）");
     }
 
@@ -625,7 +618,15 @@ public static class HomeMod
         try { path.Fill = new SolidColorBrush(color); } catch { }
     }
 
-    /// <summary>隔离：自绘开关外观。轨道 40x22 胶囊 + 滑块 16 圆点。</summary>
+    /// <summary>隔离：Path.Stroke 赋值（同 Fill，缺成员时只丢描边不炸）。</summary>
+    private static void TrySetStroke(Path path, Windows.UI.Color color)
+    {
+        try { path.Stroke = new SolidColorBrush(color); } catch { }
+    }
+
+    /// <summary>隔离：自绘开关外观。轨道 40×22 胶囊 + 滑块 16 圆点，行程 20。
+    /// 开态整条轨道就是品牌紫；关态只有 8% 白和一圈 1px 描边，不用灰色实心
+    /// （实心灰在近黑卡片上会读成「禁用」）。</summary>
     private static SwitchUi BuildSwitchUi()
     {
         const double W = 44, H = 26;
@@ -633,77 +634,27 @@ public static class HomeMod
         TrySetW(canvas, W);
         try { canvas.Height = H; } catch { }
 
-        var track = TryMakePill(40, 22, Windows.UI.Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF));
+        var track = TryMakePill(40, 22, ColTrackOff);
         if (track == null) throw new InvalidOperationException("track null");
-        var knob = TryMakePill(16, 16, Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF));
+        var knob = TryMakePill(16, 16, ColKnobOff);
         if (knob == null) throw new InvalidOperationException("knob null");
+        try { track.StrokeThickness = 1; } catch { }
+        TrySetStroke(track, ColEdgeOff);
 
         try { Canvas.SetLeft(track, 2); Canvas.SetTop(track, 2); } catch { }
         try { Canvas.SetTop(knob, 5); Canvas.SetLeft(knob, 4); } catch { }
         canvas.Children.Add(track);
         canvas.Children.Add(knob);
 
-        var cOn = Windows.UI.Color.FromArgb(0xFF, 0x2E, 0xC5, 0xFF);
-        var cOff = Windows.UI.Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF);
-        var kOn = Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF);
-        var kOff = Windows.UI.Color.FromArgb(0xFF, 0xBF, 0xBF, 0xBF);
-
         var ui = new SwitchUi { Root = canvas };
         ui.Apply = on =>
         {
-            TrySetFill(track, on ? cOn : cOff);
-            TrySetFill(knob, on ? kOn : kOff);
+            TrySetFill(track, on ? ColSwitchOn : ColTrackOff);
+            TrySetStroke(track, on ? ColSwitchOn : ColEdgeOff);
+            TrySetFill(knob, on ? ColKnobOn : ColKnobOff);
             try { Canvas.SetLeft(knob, on ? 24 : 4); } catch { }
         };
         return ui;
-    }
-
-    /// <summary>隔离：只含 Slider 引用。</summary>
-    private static bool TryAddSlider(StackPanel row, string label, int min, int max, int step,
-        Func<int> get, Action<int> set, string unit)
-    {
-        var fallbackVal = NewTapText("");
-        TrySetW(fallbackVal, 70);
-        string key = label;
-        try
-        {
-            var slider = new Slider();
-            TrySetW(slider, 120);
-            slider.Minimum = min;
-            slider.Maximum = max;
-            try { slider.StepFrequency = step; } catch { }
-            slider.Value = get();
-            slider.ValueChanged += (s, e) =>
-            {
-                if (_suppressEvents) return; // 程序回填不触发提交
-                TrySetText(fallbackVal, FormatVal(slider.Value, unit));
-                // 防抖：停止拖动 350ms 后提交（拖动中不写固件）
-                Pending[key] = (DateTime.UtcNow, $"{{\"Action\":\"{ActionOf(label)}\",\"{FieldOf(label)}\":{(int)slider.Value}}}");
-            };
-            row.Children.Add(slider);
-            row.Children.Add(fallbackVal);
-            AttachTapEdit(fallbackVal, get, set, min, max); // v9i：点数值直接编辑
-            Syncs.Add(() =>
-            {
-                if (Pending.TryGetValue(key, out var p) && (DateTime.UtcNow - p.At).TotalMilliseconds > 350)
-                {
-                    Pending.Remove(key);
-                    PublishRaw(p.Json);
-                }
-                // 回填（用户没在拖时）；_suppressEvents 防止 ValueChanged 回环发布
-                _suppressEvents = true;
-                try { slider.Value = Math.Clamp(get(), min, max); } catch { }
-                _suppressEvents = false;
-                TrySetText(fallbackVal, FormatVal(get(), unit));
-            });
-            LogoMod.Log("control: Slider OK (" + label + ")");
-            return true;
-        }
-        catch (Exception ex)
-        {
-            LogoMod.Log("control: Slider 不可用，走降级 (" + label + "): " + ex.Message);
-            return false;
-        }
     }
 
     // ：数值点击编辑（tap 值 → 内联 TextBox → 失焦提交）
@@ -895,33 +846,10 @@ public static class HomeMod
         catch (Exception ex) { LogoMod.Log("edit: route " + ex.Message); }
     }
 
-    private static string ActionOf(string label) => label switch
-    {
-        "长时功耗 PL1" => "SPL",
-        "短时功耗 PL2" => "SPPT",
-        "限制频率" => "FREQ_LIMIT",
-        "CPU 降压步数" => "UNDERVOLT",
-        "核心偏移" => "GPU_CORE_OFFSET",
-        "显存偏移" => "GPU_MEM_OFFSET",
-        "锁定频率值" => "GPU_LOCK_MHZ",
-        "自定义风扇转速" => "MAX_FAN",
-        "温度墙" => "TEMP_WALL",
-        "温度墙 (温度曲线)" => "TEMP_WALL",
-        _ => "NOOP"
-    };
-
-    private static string FieldOf(string label) => label switch
-    {
-        "限制频率" => "Mhz",
-        "CPU 降压步数" => "Steps",
-        "自定义风扇转速" => "Value",
-        "温度墙" => "Value",
-        "温度墙 (温度曲线)" => "Value",
-        _ => "Watts"
-    };
-
+    /// <summary>数值 + 单位统一成「数字 空格 单位」，全表一个格式。
+    /// 旧实现只给 W / MHz 拼单位，°C 和 RPM 直接被吞掉（95、5000 看不出是什么）。</summary>
     private static string FormatVal(double v, string unit) =>
-        unit == "W" ? $"{v:0} W" : unit == "MHz" ? $"{v:0} MHz" : $"{v:0}";
+        string.IsNullOrEmpty(unit) ? $"{v:0}" : $"{v:0} {unit}";
 
     // 图表（RadarMap 同款画法）
 
