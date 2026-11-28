@@ -391,11 +391,19 @@ public sealed partial class ProtocolHandlers
     {
         _state.HighPerformancePowerMode = high;
         bool ok = WinPower.SetActivePlan(high ? WinPower.PlanHigh : WinPower.PlanBalanced);
-        // PowerSetActiveScheme 会用计划存储值覆盖隐藏设置 → 睿频关闭态需补写
+        // PowerSetActiveScheme 会用计划存储值覆盖隐藏设置 → 必须按当前语义双向补写。
+        // 只补「关闭」态会让 turboOff=false 时静默落回新计划的存量值（高性能计划默认 boost=0），
+        // UI 仍显示「睿频 开」但实际不睿频。
         if (_state.TurboOff)
         {
             bool t = WinPower.SetTurbo(true, 0);
             Log.Info($"home power plan switch re-apply turbo off: {t}");
+        }
+        else
+        {
+            int prev = _state.TurboBoostPrevValue ?? 2;
+            bool t = WinPower.SetTurbo(false, prev);
+            Log.Info($"home power plan switch re-apply turbo on (boost {prev}): {t}");
         }
         // 频率上限写在「当时的活动计划」里，切计划后必须重新下发到新计划
         if (_state.FreqLimitEnabled && _state.CpuFreqLimit > 0)
@@ -422,6 +430,14 @@ public sealed partial class ProtocolHandlers
                 bool ok = WinPower.SetTurbo(true, 0);
                 Log.Info($"restore turbo off: {ok} (当前 boost mode {WinPower.GetBoostMode()})");
             }
+            else
+            {
+                // 开机/重启后必须把「启用」态也写回去：电源计划里的 boost 值会被
+                // 计划切换或系统更新重置为 0，只恢复「关闭」态会造成状态与实际相反。
+                int prev = _state.TurboBoostPrevValue ?? 2;
+                bool ok = WinPower.SetTurbo(false, prev);
+                Log.Info($"restore turbo on (boost {prev}): {ok} (当前 boost mode {WinPower.GetBoostMode()})");
+            }
         }
         catch (Exception ex) { Log.Error($"restore turbo failed: {ex.Message}"); }
 
@@ -432,6 +448,17 @@ public sealed partial class ProtocolHandlers
             {
                 bool ok = WinPower.SetMaxFreqMhz(_state.CpuFreqLimit);
                 Log.Info($"restore freq limit {_state.CpuFreqLimit}MHz: {ok} (生效值 {WinPower.GetMaxFreqMhz()}MHz)");
+            }
+            else
+            {
+                // 关闭态也要主动清理：历史版本在「不限」时可能留下 THROTTLE_MAX<100 /
+                // FREQUENCY_MAX>0，它们会把睿频死死压到基频以下。
+                int cur = WinPower.GetMaxFreqMhz();
+                if (cur > 0 && cur < WinPower.NominalMhz())
+                {
+                    bool ok = WinPower.SetMaxFreqMhz(0);
+                    Log.Info($"clear stale freq limit {cur}MHz (disabled): {ok}");
+                }
             }
         }
         catch (Exception ex) { Log.Error($"restore freq limit failed: {ex.Message}"); }

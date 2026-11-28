@@ -5,7 +5,7 @@
 ; 中文界面需要 Languages\ChineseSimplified.isl（已随仓库附带）。
 
 #define MyAppName "蛟龙电竞控制台"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.1.1"
 #define Payload "..\..\packaging\JiaoLongCCU-Port-v1.0\payload"
 #define SrcDir "."
 

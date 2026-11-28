@@ -28,7 +28,9 @@ public static class Log
                 if (new FileInfo(path).Length > 8 * 1024 * 1024) // 简单限容：超 8MB 截断
                 {
                     var text = File.ReadAllText(path);
-                    File.WriteAllText(path, text[^(4 * 1024 * 1024)..]);
+                    const int keep = 4 * 1024 * 1024;
+                    // 按字符截断：UTF-8 中文的字符数小于字节数，直接 text[^keep..] 会越界
+                    if (text.Length > keep) File.WriteAllText(path, text[^keep..]);
                 }
             }
         }
@@ -1125,11 +1127,14 @@ public sealed partial class ProtocolHandlers : IPublisher
                 }
                 else
                 {
+                    // 本机 MIFS fn20/21 只回执不驱动风扇；走到这里说明 EC 通道不可用
+                    //（通常是 WinRing0 驱动没装上），强冷不会真的生效。必须报错而不是
+                    // 打 Info 让人误以为成功。
+                    Log.Error("fan boost: EC 通道不可用，MIFS fn20/21 在本机不驱动风扇 —— 强冷不会生效；请检查 WinRing0 驱动是否加载");
                     try
                     {
                         _mifs.SetFanSpeedSwitch(true);
                         _mifs.SetFanSpeed(100);
-                        Log.Info("fan boost ON via MIFS fn20/21 = 100%");
                     }
                     catch { }
                 }
