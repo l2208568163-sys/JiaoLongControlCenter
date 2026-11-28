@@ -277,6 +277,9 @@ public static class WinPower
     // 本机 powercfg /a 显示 S1/S2/S3 全部「固件不支持」，官方 BIOS 级「深度睡眠」无从复刻。
     // 可落地的等价语义：空闲 N 秒后进入休眠（HIBERNATEIDLE）——比 S0ix 更省电，且不需要 S3。
 
+    // 休眠子组 SUB_SLEEP 的标准 GUID 末位是 a8（powercfg -query SCHEME_CURRENT SUB_SLEEP
+    // 可确认：238c9fa8-0aad-41ed-83f4-97be242c8f20）。不要"顺手"改成 a9，Windows 不认会直接
+    // 写入失败（POWER_CFG_FAILED）。
     private static readonly Guid SubSleep = new("238c9fa8-0aad-41ed-83f4-97be242c8f20");
     private static readonly Guid HibernateIdle = new("9d7815a6-7ee4-497e-8888-515a05f02364");
 

@@ -352,8 +352,11 @@ public sealed partial class ProtocolHandlers : IPublisher
         try
         {
             byte fwMode = _mifs.GetKeyboardMode();
-            if (fwMode == 0 && _state.KeyboardOn) _state.KeyboardOn = false;
-            else if (fwMode != 0) { _state.KeyboardOn = true; _state.KeyboardMode = fwMode; }
+            byte fwBright = _mifs.GetKeyboardBrightness();
+            // 关灯是靠 fn18=0 表达的（固件忽略 fn16=0），所以只判 fwMode 会把
+            // 已关灯的键盘又当成「开」同步回 state，UI 上开关会弹回开状态。
+            if (fwMode == 0 || fwBright == 0) _state.KeyboardOn = false;
+            else { _state.KeyboardOn = true; _state.KeyboardMode = fwMode; }
 
             // 颜色/亮度回读只用于"关灯时不覆盖用户设置"的同步：
             // 动态效果运行中颜色每帧在变，回读会污染调色板/主色，故仅在静态时同步颜色；
@@ -363,7 +366,6 @@ public sealed partial class ProtocolHandlers : IPublisher
                 var (r, g, b) = _mifs.GetKeyboardColor();
                 _state.KeyboardColorHex = $"{r:X2}{g:X2}{b:X2}";
             }
-            byte fwBright = _mifs.GetKeyboardBrightness();
             if (_state.KeyboardOn && fwBright > 0) _state.KeyboardBrightness = fwBright;
         }
         catch { }

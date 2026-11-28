@@ -195,9 +195,11 @@ public sealed partial class ProtocolHandlers
                 int w = GetInt(root, "Watts");
                 bool en = GetBool(root, "Enabled", _state.Pl1Enabled);
                 _state.Pl1Enabled = en;
-                _state.CpuAmdSPL = w;
-                int applyW = en ? w : 85;
-                try { _mifs.SetCpuPower(2, (byte)Math.Clamp(applyW, 0, 200)); } catch { }
+                // 状态里存的必须是「实际下发给固件的那个值」，否则 UI 会显示越界值
+                // （比如输入 999W，固件被钳到 200W，界面却写着 999W）。
+                int applyW = en ? Math.Clamp(w, 0, 200) : 85;
+                _state.CpuAmdSPL = applyW;
+                try { _mifs.SetCpuPower(2, (byte)applyW); } catch { }
                 Log.Info($"home SPL = {applyW}W ({(en ? "on" : "off->default 85")})");
                 _state.Save();
                 break;
@@ -207,9 +209,9 @@ public sealed partial class ProtocolHandlers
                 int w = GetInt(root, "Watts");
                 bool en = GetBool(root, "Enabled", _state.Pl2Enabled);
                 _state.Pl2Enabled = en;
-                _state.CpuAmdSPPT = w;
-                int applyW = en ? w : 120;
-                try { _mifs.SetCpuPower(3, (byte)Math.Clamp(applyW, 0, 200)); } catch { }
+                int applyW = en ? Math.Clamp(w, 0, 200) : 120;
+                _state.CpuAmdSPPT = applyW;
+                try { _mifs.SetCpuPower(3, (byte)applyW); } catch { }
                 Log.Info($"home SPPT = {applyW}W ({(en ? "on" : "off->default 120")})");
                 _state.Save();
                 break;
