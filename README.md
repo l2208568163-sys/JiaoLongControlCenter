@@ -1,159 +1,66 @@
-<div align="center">
+# 蛟龙电竞控制台（移植版）
 
-# 蛟龙电竞控制台 · JiaoLongControlCenter
+把机械革命「电竞控制台 5.56」搬到蛟龙 16 Pro 2023（MRID6）上：官方界面保留，硬件后端重写。
 
-**机械革命「电竞控制台 5.56」在蛟龙 16 Pro 2023（MRID6）上的移植工程 —— 官方 UI 原样保留，硬件控制后端整体重写**
+## 项目思路
 
-[![Release](https://img.shields.io/github/v/release/l2208568163-sys/JiaoLongControlCenter?label=release&color=2ea44f)](https://github.com/l2208568163-sys/JiaoLongControlCenter/releases)
-[![Downloads](https://img.shields.io/github/downloads/l2208568163-sys/JiaoLongControlCenter/total?color=2ea44f)](https://github.com/l2208568163-sys/JiaoLongControlCenter/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%2011-0078D4?logo=windows11&logoColor=white)](#-技术栈与依赖)
-[![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
-[![Last Commit](https://img.shields.io/github/last-commit/l2208568163-sys/JiaoLongControlCenter?color=orange)](https://github.com/l2208568163-sys/JiaoLongControlCenter/commits/main)
-[![Stars](https://img.shields.io/github/stars/l2208568163-sys/JiaoLongControlCenter?style=social)](https://github.com/l2208568163-sys/JiaoLongControlCenter/stargazers)
+官方 `ControlCenter_5.56.60.34_Mechrevo_GX.exe` 只适配同方 PH4/PH6 准系统。它的硬件驱动 `UWACPIDriver` 绑定 ACPI 设备 `INOU0000`，MRID6 的 BIOS 里没有这个设备；服务端 `GCUService` 的寄存器表也按旧机型写死，代码加密。强行安装的结果是界面能打开，风扇和性能控制全部失效。
 
-[项目用途](#-项目用途) · [技术栈与依赖](#-技术栈与依赖) · [目录结构](#-目录结构) · [安装与运行](#-安装与运行) · [配置说明](#-配置说明) · [常用命令](#-常用命令) · [文档](#-文档)
+官方 UI 与后端之间靠 MQTT（`127.0.0.1:13688`）通信。本项目实现同一套协议的服务端 `JiaoLongCCUBridge`，把 UI 下发的指令翻译成这台机器真正能用的硬件调用；UI 只做重打包（去掉应用商店入口、注入主页与设置页补丁、自签重签名），界面逻辑不动。这样新旧两套前端都只是 MQTT 客户端，控制权集中在一个服务里，不会互相抢风扇。
 
-</div>
+硬件通道按风险从低到高选：
 
----
-
-## 📌 项目用途
-
-官方「机械革命控制中心 5.56（GX 包）」装不进 **蛟龙 16 Pro 2023（主板 MRID6-23，同方底盘）**：硬件层驱动 `UWACPIDriver` 只绑定 `INOU0000` ACPI 设备，这台机器 BIOS 里没有；服务端 `GCUService` 的寄存器表全是 PH4/PH6 机型且代码加密。强行安装后风扇与性能控制全部失效。
-
-本项目 **保留官方 UI，重写后端**：
-
-> UI 经 MQTT（`127.0.0.1:13688`）与桥接服务通信。桥接实现同一套协议，但硬件操作走固件自带的 MIFS WMI（`root\WMI\MICommonInterface`），必要时才用 WinRing0 直写 EC / SMU —— 不装官方内核驱动，也不碰 EC 危险寄存器。
-
-| 层 | 职责 | 代码位置 |
-|---|---|---|
-| ① 桥接服务 | 唯一控制权威，把 MQTT 指令翻译成硬件操作 | [`src/backend`](src/backend) |
-| ② 官方 UI 移植 | 重打包 5.56 WinUI 为可安装 MSIX，重定向 MQTT 客户端 | [`src/pipeline`](src/pipeline) · [`src/ui-patch`](src/ui-patch) |
-| ③ 第三方应用客户端化 | 旧版 WPF 控制中心改造为桥接客户端 | [`src/legacy-app`](src/legacy-app) |
-
-新旧两套界面都只是 MQTT 客户端，控制权集中在一处，不会互抢风扇。
-
-### 实测能力
-
-| 能力 | 状态 | 通道 |
-|---|:---:|---|
-| 性能模式 / 一键强冷 / 温度墙 | ✅ | 固件 `SystemPerMode`；EC 手动占空比；MIFS fn23 TCC |
-| CPU 全核降压 / 睿频 / GPU 超频 / GPU 锁频 | ✅ | WinRing0 SMU / powercfg / KaronOC / NVML |
-| CPU 功耗墙 SPL / SPPT | ⚠️ | 通道可用但固件不回读，实际按默认 85/120 W |
-| 限制最高频率 | ⛔ | powrprof 在本机无效（AMD CPPC 不执行），功能搁置 |
-| 键盘灯效（六种）/ 关灯 | ✅ | 软件帧动画 + MIFS fn17/fn18（关灯必须 `fn18=0`） |
-| Fn 键锁 / 触摸板 / Win 键锁 | ✅ | MIFS fn11/fn12 + 用户会话低级键盘钩子 |
-| WiFi / 蓝牙 / 摄像头 | ✅ | PnP 设备禁用（摄像头可能被驱动否决） |
-| 电池信息 | ✅ | 电池类驱动 IOCTL：设计容量 / 循环次数 / 健康度 |
-| 高性能电源模式 / 深度睡眠 | ✅ | 电源计划 + overlay；深度睡眠映射 `HIBERNATEIDLE` |
-| 电池三档 / OSD 开关 | ⚠️ | 状态记忆；本机无充电阈值接口 / 无 OSD 消费进程 |
-| 关机 USB 给电 / 来电自启 / 电池 Logo / 电源灯 | ⛔ | 能力位为 0 或固件无对应功能号 |
-
-<sub>✅ 实测生效 ｜ ⚠️ 部分可用 ｜ ⛔ 本机不支持</sub>
-
----
-
-## 🧰 技术栈与依赖
-
-| 项目 | 要求 |
+| 通道 | 负责的功能 |
 |---|---|
-| 操作系统 | Windows 11 22H2 / Windows 10 19041+（x64） |
-| 目标机 .NET | 无需安装（桥接以自包含单文件发布） |
-| 开发机 | .NET 10 SDK、Windows SDK（`makeappx` / `signtool`）、Python 3.10+ |
-| UI 运行时 | `Microsoft.WindowsAppRuntime 1.7`（安装包内自带） |
-| 权限 | 管理员：加载 WinRing0 驱动、写 `HKLM`、注册服务 |
+| MIFS WMI（`root\WMI\MICommonInterface`） | 性能模式、风扇锁速、温度、键盘灯、Fn 锁、触摸板、独显直连 |
+| WinRing0 | EC 手动占空比、SMU 全核降压（这两项固件没有接口） |
+| KaronOC / NVML | GPU 超频、锁频与监控 |
+| 电池类驱动 IOCTL | 设计容量、循环次数、健康度等 WMI 取不到的电池数据 |
+| Windows API | 电源计划与 overlay、刷新率、sRGB 校色、PnP 设备开关 |
 
-后端依赖：`Microsoft.Extensions.Hosting.WindowsServices` 10.0.12、`MQTTnet` 4.3.7.1207、`System.Management` 10.0.12、`System.Diagnostics.PerformanceCounter` 10.0.12；原生依赖 KaronOC.dll / WinRing0x64.dll+.sys 随安装包分发。
+有些 UI 项目在这台机器上没有对应的固件接口，服务端只做状态回显，不产生实际写入（电池三档、OSD 开关、关机 USB 供电、来电自启等）；「限制最高频率」因为 AMD CPPC 不执行 powrprof 的写入，实测无效，已搁置。
 
-配套工程：`src/client`（MQTTnet）、`src/ui-patch`（WindowsAppSDK 1.7 + M2Mqtt.Net）、`src/tools/dll-patcher`（dnlib 4.4.0）、`src/tools/ec-test`（无外部依赖）。安装器用 Inno Setup 6。
+代码分为几块：
 
----
-
-## 📁 目录结构
-
-全部代码集中在 `src/`，安装包载荷在 `packaging/`，工程文档在 `docs/`：
-
-```
-JiaoLongControlCenter/
-├── src/                              全部源码
-│   ├── backend/                      桥接服务（20 个 .cs / 6153 行）
-│   │   ├── Bridge.cs                 MQTT topic 路由与业务分发（1800 行）
-│   │   ├── HomeControls.cs           主页卡片控制项（405 行）
-│   │   ├── EcAccess.cs               EC 寄存器读写（377 行）
-│   │   ├── BatteryIo.cs              电池类驱动 IOCTL（347 行）
-│   │   ├── WinkeyHook.cs             Win 键低级键盘钩子（327 行）
-│   │   ├── Program.cs                入口 / 服务宿主 / 自检开关（328 行）
-│   │   ├── WinPower.cs               电源计划 / overlay / 休眠（318 行）
-│   │   ├── UserSessionRunner.cs      用户会话内执行（301 行）
-│   │   ├── KeyboardEffects.cs        键盘灯效帧动画（296 行）
-│   │   ├── DeviceToggles.cs          设备开关（279 行）
-│   │   ├── StateStore.cs             状态持久化（223 行）
-│   │   ├── DisplayController.cs      刷新率 / 校色（215 行）
-│   │   ├── Nvml.cs / Mifs.cs         GPU / 固件 WMI 通道
-│   │   ├── SettingsGuard.cs          能力位校验（157 行）
-│   │   ├── FanController.cs          风扇控制环（152 行）
-│   │   ├── RegistrySetup.cs          GamingCenter2 注册表（107 行）
-│   │   ├── MqttHost.cs / KaronOc.cs / SettingsRestore.cs
-│   │   └── JiaoLongCCUBridge.csproj  .NET 10，原生依赖自动查找
-│   ├── client/                       协议联调 TestClient（118 行）
-│   ├── ui-patch/                     HomeMod / LogoMod / SettingsMod（2505 行）
-│   ├── tools/                        ec-test、dll-patcher
-│   ├── pipeline/                     rebuild_ui.py / verify_msix.py / homemod_install.ps1
-│   ├── installer/                    Inno Setup 工程（setup.iss + 安装/卸载脚本 + 中文语言文件）
-│   ├── legacy-app/                   第三方 WPF 应用改造（反编译源码）
-│   ├── scripts/                      逐项实测脚本（39 个）
-│   └── JiaoLongPort.slnx             解决方案（backend + client）
-│
-├── packaging/
-│   └── JiaoLongCCU-Port-v1.0/        完整安装包载荷（payload/ + 安装脚本 + 使用说明）
-├── docs/                             工程与技术文档（7 篇）
-└── README.md
-```
-
-厂商原始包、反编译转储、运行期日志均不入库（见 `.gitignore`）。
-
----
-
-## 🚀 安装与运行
-
-### 从 Release 安装
-
-前往 [Releases](https://github.com/l2208568163-sys/JiaoLongControlCenter/releases/latest)：
-
-| 资产 | 说明 |
+| 目录 | 内容 |
 |---|---|
-| `JiaoLongCCU-Setup-1.1.0.exe` | ★ Inno Setup 一键安装包（中文界面，含完整/仅桥接两种模式） |
-| `JiaoLongCCU-Port-v1.1.zip` | 绿色包，解压后右键 `1-安装移植版控制台.ps1` |
-| `JiaoLongCCUBridge-v1.1.zip` | 仅桥接服务 |
+| `src/backend` | 桥接服务，20 个源文件约 6300 行，负责 MQTT 协议、状态持久化和全部硬件调用 |
+| `src/ui-patch` | 注入官方 UI 的辅助库：主页控制面板、Logo 自定义、设置页精简 |
+| `src/pipeline` | 官方 MSIX 的解包、打补丁、重签名与校验脚本 |
+| `src/installer` | Inno Setup 安装器工程（`setup.iss` 与安装/卸载脚本） |
+| `src/client` | 协议联调用的控制台客户端 |
+| `src/tools` | EC 寄存器探测、dnlib 补丁工具 |
+| `src/legacy-app` | 旧版 WPF 控制中心的改造源码，控制通道同样接到桥接服务 |
+| `src/scripts` | 调试与实测脚本，多数需要管理员权限，按需使用 |
+| `packaging/JiaoLongCCU-Port-v1.0` | 绿色包：桥接服务、重签名 UI、运行时依赖与安装脚本 |
 
-也可以直接用仓库里的载荷：`packaging/JiaoLongCCU-Port-v1.0/`，克隆后无需另下载。
+厂商原始安装包、反编译转储和运行期日志不入库，`.gitignore` 里已排除。
 
-**步骤**
+EC 占空比直写和 SMU 降压属于有风险的操作，本项目只在一台 MRID6 上验证过，换机型不保证适用。
 
-1. 先关闭其他风扇 / 性能控制软件（原厂控制中心、第三方蛟龙控制中心、XTU、Ryzen Master 等）。
-2. 双击 `JiaoLongCCU-Setup-1.1.0.exe`，选「完整安装」；或右键 `1-安装移植版控制台.ps1` → 使用 PowerShell 运行（管理员）。
-3. 完成后桌面出现【机械革命控制中心】快捷方式。
+## 安装方法
 
-卸载：控制面板卸载，或运行 `2-卸载移植版控制台.ps1`。
+### 环境依赖
 
-### 从源码构建
+- Windows 11 22H2（10.0.22621）及以上，x64。安装器里带了版本检查，绿色包脚本没有，但同样只在这类系统上验证过。
+- 管理员权限：加载 WinRing0 驱动、写 `HKLM\SOFTWARE\OEM\GamingCenter2`、注册服务都需要。
+- 目标机不需要预装 .NET，桥接服务是自包含单文件。
+- 安装前先退出其他风扇或性能控制软件（原厂控制中心、第三方「蛟龙游戏控制中心」、XTU、Ryzen Master 等），否则会争抢 EC 控制权。
+- 只有自行编译或重打包时才需要：.NET 10 SDK、Windows SDK（`makeappx` / `signtool`）、Python 3.10+、Inno Setup 6。
 
-```bash
-# 后端（自包含单文件）
-dotnet build src/backend/JiaoLongCCUBridge.csproj -c Debug
-dotnet publish src/backend/JiaoLongCCUBridge.csproj -c Release -r win-x64 \
-  --self-contained true -p:PublishSingleFile=true
+### 安装步骤
 
-# 全部工程
-dotnet build src/JiaoLongPort.slnx -c Debug
+**方式一：安装器**
 
-# 安装器（产物落在 packaging/）
-iscc src/installer/setup.iss
-```
+Releases 里是 `JiaoLongCCU-Setup-1.1.0.exe`；仓库里的安装器工程已经更新到 1.1.2，执行 `iscc src/installer/setup.iss` 会在 `packaging/` 下生成 `JiaoLongCCU-Setup-1.1.2.exe`（安装包体积大，未入库）。双击后选择组件：「完整安装」装桥接服务和官方 UI，「仅桥接服务」适合已经有自己前端的情况。安装器是 32 位模式，默认落到 `C:\Program Files (x86)\JiaoLongCCU`，桥接服务在其中的 `bridge` 子目录；装完会在桌面和开始菜单建立快捷方式。
 
-原生依赖按「仓库内 `packaging/JiaoLongCCU-Port-v1.0/payload` → 本机 `JiaoLong7.3`」顺序查找并复制到输出目录；缺失时只告警，GPU 超频与 EC 直写不可用。
+**方式二：绿色包**
 
-### 只装桥接服务
+解压 `packaging/JiaoLongCCU-Port-v1.0`，右键 `1-安装移植版控制台.ps1`，选择「使用 PowerShell 运行」。脚本会依次停止旧实例、把桥接服务复制到 `C:\Program Files\JiaoLongCCUBridge`、注册并启动服务、写入注册表能力位、导入 UI 签名证书、安装 WindowsAppRuntime 与 `CCU.WinUI.msix`、创建桌面快捷方式。卸载运行同目录的 `2-卸载移植版控制台.ps1`。
+
+**方式三：只装桥接服务**
+
+把 `payload` 里的 `JiaoLongCCUBridge.exe`、`KaronOC.dll`、`WinRing0x64.dll`、`WinRing0x64.sys`、`display_helper.py` 放到同一目录，管理员命令行执行：
 
 ```bat
 sc create JiaoLongCCUBridge binPath= "C:\Program Files\JiaoLongCCUBridge\JiaoLongCCUBridge.exe" start= auto
@@ -161,119 +68,40 @@ sc failure JiaoLongCCUBridge reset= 86400 actions= restart/5000/restart/5000/res
 sc start JiaoLongCCUBridge
 ```
 
-> 官方 UI 还依赖 `HKLM\SOFTWARE\OEM\GamingCenter2` 能力位（由完整包安装脚本写入）。只给其他 MQTT 客户端当后端时无需这些注册表。
+桥接服务启动时会自己写 `GamingCenter2` 的能力位和品牌配置，这些键不依赖安装器；但官方 UI 还要求导入签名证书、安装 WindowsAppRuntime，这两步由完整包的安装脚本完成，只装桥接服务时没有。
 
----
-
-## ⚙️ 配置说明
-
-**MQTT**：`127.0.0.1:13688`，凭据 `UWPClient_User_5` / `UWPClient_Pwd888881772688_5`（沿用官方 UI 内置值，仅本机回环）。
-
-| 方向 | Topic | 用途 |
-|---|---|---|
-| UI → 服务 | `Setting/Control` | 系统选项 / 电源 / 显示 |
-| UI → 服务 | `Keyboard/Ctrl` | 键盘灯效 |
-| UI → 服务 | `BatteryProtection/Control` | 电池模式 |
-| UI → 服务 | `Home/*` | 主页卡片控制项 |
-| 服务 → UI | `Setting/Status` / `Keyboard/Status` / `System/BatteryProtection` / `JiaoLong/HomeStatus` | 状态回发 |
-
-状态回环由服务端 1 秒防回声窗口抑制。
-
-**文件位置**
-
-| 路径 | 内容 |
-|---|---|
-| `C:\Program Files\JiaoLongCCUBridge\` | 桥接服务与原生依赖 |
-| `C:\ProgramData\JiaoLongCCUBridge\state.json` | 设置持久化（原子写；损坏备份为 `.corrupt`） |
-| `C:\ProgramData\JiaoLongCCUBridge\bridge_YYYYMMDD.log` | 服务日志 |
-| `C:\Users\Public\JiaoLongCCUBridge\` | 用户会话钩子交换目录 |
-| `C:\ProgramData\CCU_Gallery\Info\` | 官方 UI 日志 |
-
-**注册表**：`HKLM\SOFTWARE\OEM\GamingCenter2`（品牌）、`...\ItemSupport`（能力位，决定 UI 显示与服务端接受范围）、`...\MySetting`（OSD）、`HKCU\Software\JiaoLongLogoMod\CustomLogoPath`（自定义 Logo）。
-
-**服务**：`JiaoLongCCUBridge`，LocalSystem，失败恢复 5s/5s/10s。
-
-**环境约束**：服务在 Session 0，交互操作由 `UserSessionRunner` 在用户会话执行；`CreateProcessAsUserW` 的 `lpDesktop` 必须留空。Win 键钩子用 `Local\` 互斥体与 Public 交换目录，因为普通用户无权创建 `Global\` 互斥体。
-
----
-
-## ⌨️ 常用命令
+**从源码构建**
 
 ```bash
-# 后端自检（只读）
-JiaoLongCCUBridge.exe --battest
-JiaoLongCCUBridge.exe --console
-
-# 会改系统状态的调试入口
-JiaoLongCCUBridge.exe --powertest on|off|deep <秒>
-JiaoLongCCUBridge.exe --send Setting/Control '{"Action":"DEEPSLEEP_ON","Secs":900}'
-JiaoLongCCUBridge.exe --ecscan / --devtest / --winkey-hook
-
-# 协议联调
-dotnet run --project src/client/TestClient.csproj -- hometest
-dotnet run --project src/client/TestClient.csproj -- batterytest
-dotnet run --project src/client/TestClient.csproj -- batterytest2
-
-# 运维
-Get-Service JiaoLongCCUBridge
-Restart-Service JiaoLongCCUBridge
-
-# UI 重打包与验证
-python src/pipeline/rebuild_ui.py
-python src/pipeline/verify_msix.py
-powershell -ExecutionPolicy Bypass -File src/pipeline/homemod_install.ps1
+dotnet build src/JiaoLongPort.slnx -c Debug
+dotnet publish src/backend/JiaoLongCCUBridge.csproj -c Release -r win-x64 \
+  --self-contained true -p:PublishSingleFile=true
+iscc src/installer/setup.iss        # 产物落在 packaging/
 ```
 
----
+原生依赖会按「仓库内 `packaging/JiaoLongCCU-Port-v1.0/payload` → 本机 `JiaoLong7.3`」的顺序查找并复制到输出目录；两处都没有时只给告警，GPU 超频和 EC 直写不可用。
 
-## 🩺 常见问题
+### 验证
 
-<details><summary>界面卡加载页 / 数据显示 "-"</summary>
+```powershell
+Get-Service JiaoLongCCUBridge
+```
 
-桥接服务未启动：`Get-Service JiaoLongCCUBridge`，必要时 `Restart-Service`。
-</details>
+状态应为 `Running`。再确认启动日志：
 
-<details><summary>键盘灯关不掉</summary>
+```powershell
+Get-Content "C:\ProgramData\JiaoLongCCUBridge\bridge_$(Get-Date -Format yyyyMMdd).log" -Tail 20
+```
 
-固件忽略 `fn16=0`，必须走亮度 `fn18=0`；桥接已按此实现，旧版 UI 包可能未含修复。
-</details>
+应能看到 `=== JiaoLongCCUBridge started ===`，之后没有反复的 ERROR。
 
-<details><summary>风扇曲线不生效</summary>
+只读自检（不改任何设置）：
 
-固件 `fn20/21` 在本机无效。独立曲线需 WinRing0 直写 EC `0xC83C/0xC83D`，且先写 `0xB20` 手动位（只能直写 0 / 0x02）。
-</details>
+```powershell
+$exe = (Get-CimInstance Win32_Service -Filter "Name='JiaoLongCCUBridge'").PathName.Trim('"')
+& $exe --battest
+```
 
-<details><summary>摄像头开关失败</summary>
+会打印电池设计容量、满充容量、循环次数、健康度和当前电源计划。数值与本机实际相符即说明服务已能访问硬件。
 
-Integrated Camera 被驱动否决（`CR_REMOVE_VETOED`），`Disable-PnpDevice` 同样失败，先关闭占用程序。
-</details>
-
-<details><summary>和旧版控制中心共存</summary>
-
-可安装共存，不能同时运行 —— 两者都会控制风扇。
-</details>
-
----
-
-## 📚 文档
-
-| 文档 | 用途 |
-|---|---|
-| [`docs/BACKEND.md`](docs/BACKEND.md) | 后端模块职责、协议约定、构建运行 |
-| [`docs/移植技术报告.md`](docs/移植技术报告.md) | 协议还原、根因分析、实测矩阵 |
-| [`docs/系统选项模块逆向分析.md`](docs/系统选项模块逆向分析.md) | 系统选项页逐协议逆向 |
-| [`docs/系统选项功能完善说明.md`](docs/系统选项功能完善说明.md) | 桥接侧补全与修复 |
-| [`docs/键盘灯逆向分析.md`](docs/键盘灯逆向分析.md) | 键盘灯帧格式与灯效实现 |
-| [`docs/电源设置模块逆向分析与移植方案.md`](docs/电源设置模块逆向分析与移植方案.md) | 电源页能力分级方案 |
-| [`docs/风扇调速逆向与自定义转速失效诊断.md`](docs/风扇调速逆向与自定义转速失效诊断.md) | 固件风扇接口失效诊断 |
-| `packaging/JiaoLongCCU-Port-v1.0/使用说明.md` | 面向使用者的安装说明 |
-
----
-
-## ⚠️ 免责声明
-
-本项目为**个人设备上的私有改造**，与机械革命 / 同方（UNIWILL）无关，非官方产品。涉及 EC 写入、SMU 降压、GPU 超频、WinRing0 内核驱动加载等高风险操作，**仅在 MRID6 机型验证**，风险自负。`CCU.WinUI.msix` 为官方 UI 的重签名重打包版本，版权归原厂；仓库内反编译代码仅用于互操作研究与自有设备修复，请勿商用。使用前请确认所在地区法律与厂商条款允许此类修改。
-
----
-
-<div align="center"><sub>如果这个项目帮到了你，点个 ⭐ 是对作者最大的鼓励</sub></div>
+最后打开桌面上的「机械革命控制中心」，首页应能看到 CPU / GPU 温度、频率和双风扇转速；数据在动，说明 UI 与桥接服务的 MQTT 链路正常。
