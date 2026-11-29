@@ -83,7 +83,7 @@
 
 ### 方式一：安装器
 
-Releases 里是 `JiaoLongCCU-Setup-1.1.0.exe`；仓库里的安装器工程已经更新到 1.1.2，执行 `iscc src/installer/setup.iss` 会在 `packaging/` 下生成 `JiaoLongCCU-Setup-1.1.2.exe`（安装包体积大，未入库）。双击后选择组件：「完整安装」装桥接服务和官方 UI，「仅桥接服务」适合已经有自己前端的情况。安装器是 32 位模式，默认落到 `C:\Program Files (x86)\JiaoLongCCU`，桥接服务在其中的 `bridge` 子目录。
+从 [Releases](https://github.com/l2208568163-sys/JiaoLongControlCenter/releases/latest) 下载 `JiaoLongCCU-Setup-1.1.2.exe`。安装包 106 MB，超过 GitHub 单文件 50 MB 的上限，所以只放在 Releases，不进仓库；也可以自行编译：`iscc src/installer/setup.iss`，产物落在 `packaging/`。双击后选择组件：「完整安装」装桥接服务和官方 UI，「仅桥接服务」适合已经有自己前端的情况。安装器是 32 位模式，默认落到 `C:\Program Files (x86)\JiaoLongCCU`，桥接服务在其中的 `bridge` 子目录。
 
 ### 方式二：绿色包
 
