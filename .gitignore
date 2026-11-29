@@ -75,5 +75,9 @@ src/scripts/*.png
 # 例外：UI 注入库编译所需程序集（Apache-2.0）
 !src/ui-patch/refs/M2Mqtt.Net.dll
 
+# 例外：README 使用的界面截图
+!docs/images/
+!docs/images/*.png
+
 # 上面的例外不能把缓存目录也带进来
 packaging/JiaoLongCCU-Port-v1.0/payload/__pycache__/
